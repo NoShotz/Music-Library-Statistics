@@ -1930,7 +1930,7 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Overview = all collected data: show counts / fingerprint with no prior comparison
+  // Overview = all collected data: no prior-period comparison
   {
     const curCounts = {
       tracks: DATA.unique_tracks,
@@ -1943,9 +1943,9 @@ function paintOverview(DATA){
     );
     const fp = computeListeningFingerprint(
       ENRICHED,
-      DATA.unique_tracks,
       DATA.span_days || 1,
-      DATA.active_days || 0
+      DATA.active_days || 0,
+      null
     );
     renderListeningFingerprintChart(
       'listeningFingerprintChart', 'listeningFingerprint', fp, null, null
@@ -2116,25 +2116,108 @@ function periodLabelShort(type, key){
   return String(key);
 }
 
-// Five fingerprint axes (0–1) from a scrobble slice.
-function computeListeningFingerprint(s, uniqueTracks, spanDays, activeDays){
-  const n = (s && s.length) || 1;
+// Date bounds for a report period key (for discovery first-seen checks).
+function periodDateBounds(type, key){
+  if(!key) return null;
+  if(type==='year'){
+    return { from: key+'-01-01', to: key+'-12-31' };
+  }
+  if(type==='month'){
+    const [y,m] = key.split('-').map(Number);
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return {
+      from: key+'-01',
+      to: key+'-'+String(last).padStart(2,'0')
+    };
+  }
+  if(type==='week'){
+    const start = key;
+    const endMs = Date.parse(key+'T00:00:00Z') + 6*86400000;
+    const end = new Date(endMs);
+    const to = end.getUTCFullYear()+'-'+String(end.getUTCMonth()+1).padStart(2,'0')+'-'+String(end.getUTCDate()).padStart(2,'0');
+    return { from: start, to };
+  }
+  return null;
+}
+
+// Listening fingerprint metrics (0–1; radar shows percentages).
+//
+//   Consistency   — active days / days in period
+//   Discovery     — share of artists, albums, AND tracks in this slice
+//                   that were first heard in this slice (mean of the three)
+//   Variance      — artist-mix entropy (proxy for tag diversity)
+//   Concentration — share of scrobbles on top 5 artists
+//   Replay rate   — share of scrobbles that are not a track's first play
+function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
+  const list = s || [];
+  const n = list.length || 1;
+
   const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
-  const discovery = Math.min(1, uniqueTracks / n);
-  const hours = hourPattern(s || []);
-  const hourTotal = hours.reduce((a,b)=>a+b, 0) || 1;
+
+  const artistCounts = {};
+  const albumCounts = {};
+  const trackCounts = {};
+  list.forEach(r=>{
+    artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1;
+    albumCounts[albumKey(r)] = (albumCounts[albumKey(r)]||0) + 1;
+    const tk = trackKey(r.artist, r.track);
+    trackCounts[tk] = (trackCounts[tk]||0) + 1;
+  });
+  const uniqueArtists = Object.keys(artistCounts).length || 1;
+  const uniqueAlbums = Object.keys(albumCounts).length || 1;
+  const uniqueTracks = Object.keys(trackCounts).length || 1;
+
+  // Discovery: mean of (new artists, new albums, new tracks) ratios
+  let discovery;
+  if(dateBounds && GLOBAL_FIRST){
+    const {from, to} = dateBounds;
+    const inBounds = (dateStr) => dateStr &&
+      (!from || dateStr >= from) && (!to || dateStr <= to);
+
+    let newArtists = 0, newAlbums = 0, newTracks = 0;
+    Object.keys(artistCounts).forEach(a=>{
+      const first = GLOBAL_FIRST.firstArtist[a];
+      if(first && inBounds(first.dateStr)) newArtists++;
+    });
+    Object.keys(albumCounts).forEach(k=>{
+      const first = GLOBAL_FIRST.firstAlbum[k];
+      if(first && inBounds(first.dateStr)) newAlbums++;
+    });
+    Object.keys(trackCounts).forEach(k=>{
+      const first = GLOBAL_FIRST.firstTrack[k];
+      if(first && inBounds(first.dateStr)) newTracks++;
+    });
+
+    discovery = Math.min(1, (
+      (newArtists / uniqueArtists) +
+      (newAlbums / uniqueAlbums) +
+      (newTracks / uniqueTracks)
+    ) / 3);
+  } else {
+    // All-time Overview: no "new in period" window — use entity richness
+    discovery = Math.min(1, (
+      (uniqueArtists / n) +
+      (uniqueAlbums / n) +
+      (uniqueTracks / n)
+    ) / 3);
+  }
+
+  // Variance: Shannon entropy of artist distribution
   let entropy = 0;
-  hours.forEach(c=>{
-    if(!c) return;
-    const p = c / hourTotal;
+  Object.values(artistCounts).forEach(c=>{
+    const p = c / n;
     entropy -= p * Math.log(p);
   });
-  const variance = Math.min(1, entropy / Math.log(24));
-  const artistCounts = {};
-  (s||[]).forEach(r=>{ artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1; });
+  const maxEntropy = Math.log(Math.max(uniqueArtists, 2));
+  const variance = maxEntropy > 0 ? Math.min(1, entropy / maxEntropy) : 0;
+
+  // Concentration: top 5 artists' share
   const top5 = Object.values(artistCounts).sort((a,b)=>b-a).slice(0, 5);
   const concentration = Math.min(1, top5.reduce((a,b)=>a+b, 0) / n);
-  const replay = Math.min(1, Math.max(0, 1 - uniqueTracks / n));
+
+  // Replay rate: scrobbles beyond each track's first play in this slice
+  const replay = Math.min(1, Math.max(0, (n - uniqueTracks) / n));
+
   return { consistency, discovery, variance, concentration, replay };
 }
 
@@ -2148,8 +2231,6 @@ function fingerprintToRadar(fp){
 //   tracks  → --color-discovery-tracks  (sage)
 //   albums  → --color-discovery-albums  (teal)
 //   artists → --color-discovery-artists (ochre)
-// With prevCounts: arcs are current/previous (Reports).
-// Without: full rings for all-time Overview — no comparison series.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2162,7 +2243,7 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
 
   const hasPrev = !!(prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists));
   const ring = (user, refN) => {
-    if(!hasPrev) return [Math.max(user, 1), 0.0001]; // full ring, no comparison
+    if(!hasPrev) return [Math.max(user, 1), 0.0001];
     if(!refN) return [Math.max(user, 1), 0.0001];
     const filled = Math.min(user, refN);
     const rest = Math.max(0, refN - filled);
@@ -2245,7 +2326,6 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   }
 }
 
-// Radar fingerprint. prevFp null → single series (Overview all-time).
 function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2295,6 +2375,7 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
           max: 100,
           ticks: {
             stepSize: 25,
+            callback: v => v + '%',
             showLabelBackdrop: false,
             color: cssColor('--color-text-faint'),
             font: { size: 10 }
@@ -2323,7 +2404,7 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
         },
         tooltip: {
           callbacks: {
-            label: ctx => ctx.dataset.label + ': ' + ctx.parsed.r
+            label: ctx => ctx.dataset.label + ': ' + ctx.parsed.r + '%'
           }
         }
       }
@@ -2796,11 +2877,13 @@ function renderReport(){
       curCounts, prevCounts, prevLbl
     );
     const dayCount = periodDayCount(type, key) || 1;
-    const curFp = computeListeningFingerprint(curScrobbles, curCounts.tracks, dayCount, cur.activeDays);
+    const curBounds = periodDateBounds(type, key);
+    const curFp = computeListeningFingerprint(curScrobbles, dayCount, cur.activeDays, curBounds);
     let prevFp = null;
     if(prevScrobbles.length && prevKey){
       const prevDays = periodDayCount(type, prevKey) || 1;
-      prevFp = computeListeningFingerprint(prevScrobbles, prevCounts.tracks, prevDays, prev.activeDays);
+      const prevBounds = periodDateBounds(type, prevKey);
+      prevFp = computeListeningFingerprint(prevScrobbles, prevDays, prev.activeDays, prevBounds);
     }
     renderListeningFingerprintChart(
       'reportListeningFingerprintChart', 'reportListeningFingerprint', curFp, prevFp, prevLbl

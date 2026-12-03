@@ -2140,12 +2140,24 @@ function periodDateBounds(type, key){
   return null;
 }
 
+// Normalized Shannon entropy of a count map (0–1). Higher = more evenly spread.
+function normalizedEntropy(counts, total){
+  const keys = Object.keys(counts);
+  if(keys.length < 2 || !total) return 0;
+  let entropy = 0;
+  keys.forEach(k=>{
+    const p = counts[k] / total;
+    entropy -= p * Math.log(p);
+  });
+  const maxEntropy = Math.log(keys.length);
+  return maxEntropy > 0 ? Math.min(1, entropy / maxEntropy) : 0;
+}
+
 // Listening fingerprint metrics (0–1; radar shows percentages).
 //
 //   Consistency   — active days / days in period
-//   Discovery     — share of artists, albums, AND tracks in this slice
-//                   that were first heard in this slice (mean of the three)
-//   Variance      — artist-mix entropy (proxy for tag diversity)
+//   Discovery     — mean of (new artists, albums, tracks) / uniques in period
+//   Variance      — mean of artist/album/track mix entropy (diversity)
 //   Concentration — share of scrobbles on top 5 artists
 //   Replay rate   — share of scrobbles that are not a track's first play
 function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
@@ -2194,7 +2206,6 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
       (newTracks / uniqueTracks)
     ) / 3);
   } else {
-    // All-time Overview: no "new in period" window — use entity richness
     discovery = Math.min(1, (
       (uniqueArtists / n) +
       (uniqueAlbums / n) +
@@ -2202,14 +2213,12 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     ) / 3);
   }
 
-  // Variance: Shannon entropy of artist distribution
-  let entropy = 0;
-  Object.values(artistCounts).forEach(c=>{
-    const p = c / n;
-    entropy -= p * Math.log(p);
-  });
-  const maxEntropy = Math.log(Math.max(uniqueArtists, 2));
-  const variance = maxEntropy > 0 ? Math.min(1, entropy / maxEntropy) : 0;
+  // Variance: mean entropy across artists, albums, and tracks
+  const variance = (
+    normalizedEntropy(artistCounts, n) +
+    normalizedEntropy(albumCounts, n) +
+    normalizedEntropy(trackCounts, n)
+  ) / 3;
 
   // Concentration: top 5 artists' share
   const top5 = Object.values(artistCounts).sort((a,b)=>b-a).slice(0, 5);

@@ -1930,7 +1930,7 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Overview = all-time played vs full library known by end of history
+  // Library coverage + fingerprint (Overview, all-time)
   {
     const curCounts = {
       tracks: DATA.unique_tracks,
@@ -2139,9 +2139,8 @@ function periodDateBounds(type, key){
   return null;
 }
 
-// Library as of a date: artists/albums/tracks first scrobbled on or before
-// asOfDateStr (YYYY-MM-DD). Multi-artist albums are a single key in firstAlbum.
-// asOfDateStr null → entire history (all-time library).
+// Library as of a date: first scrobbled on or before asOfDateStr (YYYY-MM-DD).
+// Multi-artist albums are a single key in firstAlbum. null → all-time library.
 function knownCatalogCounts(asOfDateStr){
   const empty = { tracks: 0, albums: 0, artists: 0 };
   if(!GLOBAL_FIRST) return empty;
@@ -2243,8 +2242,8 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio: played in period / library known by period end.
-// Labels use "% of library" (library = first-heard by that date).
+// Library coverage: played in period / library known by period end.
+// Side-stat dots are squares to match Chart.js legend markers site-wide.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2421,10 +2420,10 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
           position: 'top',
           align: 'end',
           labels: {
-            boxWidth: 10,
-            boxHeight: 10,
-            usePointStyle: true,
-            pointStyle: 'circle',
+            boxWidth: 12,
+            boxHeight: 12,
+            // Square markers — same as the other Chart.js legends on the site
+            usePointStyle: false,
             color: cssColor('--color-text-muted'),
             font: { size: 11 }
           }
@@ -2438,7 +2437,6 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
     }
   });
 }
-
 
 // "% Canadian, with dashed target line" chart, shared by the Overview tab's
 // year-over-year trend (canChart) and the Report tab's per-period trend
@@ -2895,7 +2893,7 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Reports: played in period / library known by period end
+  // Library coverage + fingerprint (Reports: period vs prior)
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);

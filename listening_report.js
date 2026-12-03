@@ -1930,7 +1930,7 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Overview = all-time played vs everything ever known (rings will be full)
+  // Overview = all-time played vs full library known by end of history
   {
     const curCounts = {
       tracks: DATA.unique_tracks,
@@ -2139,10 +2139,9 @@ function periodDateBounds(type, key){
   return null;
 }
 
-// Artists / albums / tracks known by a given date (inclusive YYYY-MM-DD).
-// "Known" = first scrobbled on or before asOfDateStr (from GLOBAL_FIRST).
-// Multi-artist albums are already a single key in firstAlbum via albumKey().
-// asOfDateStr null → everything ever known (all-time).
+// Library as of a date: artists/albums/tracks first scrobbled on or before
+// asOfDateStr (YYYY-MM-DD). Multi-artist albums are a single key in firstAlbum.
+// asOfDateStr null → entire history (all-time library).
 function knownCatalogCounts(asOfDateStr){
   const empty = { tracks: 0, albums: 0, artists: 0 };
   if(!GLOBAL_FIRST) return empty;
@@ -2244,8 +2243,8 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio: arc = unique played in period / known by period end.
-// Full ring = every artist/album/track first heard on or before the period end.
+// Music ratio: played in period / library known by period end.
+// Labels use "% of library" (library = first-heard by that date).
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2318,9 +2317,9 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
               const r = label === 'Tracks' ? refTracks
                       : label === 'Albums' ? refAlbums
                       : refArtists;
-              const ofKnown = knownN ? (fmtNum(user) + ' of ' + fmtNum(knownN) + ' known') : fmtNum(user);
-              if(!hasPrev) return ofKnown;
-              return ofKnown + '  ·  vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
+              const ofLib = knownN ? (fmtNum(user) + ' of ' + fmtNum(knownN) + ' in library') : fmtNum(user);
+              if(!hasPrev) return ofLib;
+              return ofLib + '  ·  vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
             }
           }
         }
@@ -2333,7 +2332,7 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
     const sub = (user, knownN, r) => {
       if(knownN){
         const pct = Math.round(Math.min(1, user / knownN) * 1000) / 10;
-        let s = pct + '% of known';
+        let s = pct + '% of library';
         if(hasPrev) s += ' · vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
         return s;
       }
@@ -2439,6 +2438,7 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
     }
   });
 }
+
 
 // "% Canadian, with dashed target line" chart, shared by the Overview tab's
 // year-over-year trend (canChart) and the Report tab's per-period trend
@@ -2895,7 +2895,7 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Reports: played in period / known by period end (first-scrobbled on or before end date)
+  // Reports: played in period / library known by period end
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);

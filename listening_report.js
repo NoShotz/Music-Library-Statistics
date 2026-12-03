@@ -1930,31 +1930,25 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Music ratio + fingerprint: most recent year vs the year before it
+  // Overview = all collected data: show counts / fingerprint with no prior comparison
   {
-    const years = PERIOD_INDEXES && PERIOD_INDEXES.year ? PERIOD_INDEXES.year : [];
-    const curYear = years.length ? years[years.length-1] : null;
-    const prevYear = years.length > 1 ? years[years.length-2] : (curYear ? String(Number(curYear)-1) : null);
-    const curYearScr = curYear ? scrobblesInPeriod(ENRICHED, 'year', curYear) : ENRICHED;
-    const prevYearScr = prevYear ? scrobblesInPeriod(ENRICHED, 'year', prevYear) : [];
-    const curCounts = uniqueEntityCounts(curYearScr);
-    const prevCounts = uniqueEntityCounts(prevYearScr);
-    const prevLbl = prevYear ? periodLabelShort('year', prevYear) : '';
+    const curCounts = {
+      tracks: DATA.unique_tracks,
+      albums: DATA.unique_albums,
+      artists: DATA.unique_artists
+    };
     renderMusicRatioChart(
       'musicRatioChart', 'musicRatioStats', 'musicRatio',
-      curCounts, prevCounts, prevLbl
+      curCounts, null, null
     );
-    const {activeDays: curActive} = streakStats(curYearScr);
-    const curSpan = curYear ? periodDayCount('year', curYear) : (DATA.span_days || 1);
-    const curFp = computeListeningFingerprint(curYearScr, curCounts.tracks, curSpan, curActive);
-    let prevFp = null;
-    if(prevYearScr.length){
-      const {activeDays: prevActive} = streakStats(prevYearScr);
-      const prevSpan = periodDayCount('year', prevYear);
-      prevFp = computeListeningFingerprint(prevYearScr, prevCounts.tracks, prevSpan, prevActive);
-    }
+    const fp = computeListeningFingerprint(
+      ENRICHED,
+      DATA.unique_tracks,
+      DATA.span_days || 1,
+      DATA.active_days || 0
+    );
     renderListeningFingerprintChart(
-      'listeningFingerprintChart', 'listeningFingerprint', curFp, prevFp, prevLbl
+      'listeningFingerprintChart', 'listeningFingerprint', fp, null, null
     );
   }
 
@@ -2150,7 +2144,9 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio rings: current period uniques vs previous period uniques.
+// Music ratio rings.
+// With prevCounts: arcs are current/previous (Reports).
+// Without: full rings for all-time Overview — no comparison series.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2161,9 +2157,10 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   const artistsColor = cssColor('--color-accent');
   const emptyColor = cssColor('--color-listening-clock-empty');
 
-  const hasPrev = prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists);
+  const hasPrev = !!(prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists));
   const ring = (user, refN) => {
-    if(!hasPrev || !refN) return [Math.max(user, 1), 0.0001];
+    if(!hasPrev) return [Math.max(user, 1), 0.0001]; // full ring, no comparison
+    if(!refN) return [Math.max(user, 1), 0.0001];
     const filled = Math.min(user, refN);
     const rest = Math.max(0, refN - filled);
     return rest === 0 && user >= refN ? [1, 0] : [filled, rest || 0.0001];
@@ -2231,7 +2228,7 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   if(statsEl){
     const vs = (r) => hasPrev
       ? 'vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '')
-      : 'no prior period';
+      : 'all time';
     const row = (dot, title, user, r) =>
       '<div>' +
         '<div class="cs-label"><span class="cs-dot" style="background:'+dot+'"></span>'+title+'</div>' +
@@ -2245,8 +2242,7 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   }
 }
 
-// Radar: current period fingerprint vs previous period fingerprint (same metrics).
-// prevFp null → only "This period" series is drawn.
+// Radar fingerprint. prevFp null → single series (Overview all-time).
 function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2260,7 +2256,7 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
 
   const datasets = [
     {
-      label: 'This period',
+      label: prevFp ? 'This period' : 'All time',
       data: you,
       borderColor: youColor,
       backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
@@ -2310,6 +2306,7 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
       },
       plugins: {
         legend: {
+          display: !!prevFp,
           position: 'top',
           align: 'end',
           labels: {
@@ -2786,7 +2783,7 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Music ratio + fingerprint: active report period vs prior period
+  // Reports: current period vs prior period of the same type
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);

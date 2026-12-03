@@ -1930,7 +1930,7 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Library coverage + fingerprint (Overview, all-time)
+  // Library coverage + fingerprint (Overview, all-time — no prior comparison)
   {
     const curCounts = {
       tracks: DATA.unique_tracks,
@@ -1940,7 +1940,7 @@ function paintOverview(DATA){
     const known = knownCatalogCounts(null);
     renderMusicRatioChart(
       'musicRatioChart', 'musicRatioStats', 'musicRatio',
-      curCounts, known, null, null
+      curCounts, known, null, null, null
     );
     const fp = computeListeningFingerprint(
       ENRICHED,
@@ -2159,6 +2159,11 @@ function knownCatalogCounts(asOfDateStr){
   return { tracks, albums, artists };
 }
 
+function coveragePct(played, knownN){
+  if(!knownN || knownN <= 0) return null;
+  return Math.round(Math.min(1, played / knownN) * 1000) / 10;
+}
+
 function normalizedEntropy(counts, total){
   const keys = Object.keys(counts);
   if(keys.length < 2 || !total) return 0;
@@ -2242,9 +2247,10 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Library coverage: played in period / library known by period end.
-// Side-stat dots are squares to match Chart.js legend markers site-wide.
-function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevLabel){
+// Library coverage: played / library known by period end.
+// Side stats: coverage % primary; vs. prior coverage % secondary.
+// Counts (N of M) only appear in the hover tooltip.
+function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevKnown, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
@@ -2255,11 +2261,9 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
   const emptyColor = cssColor('--color-listening-clock-empty');
 
   const hasPrev = !!(prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists));
-  const refTracks = hasPrev ? prevCounts.tracks : 0;
-  const refAlbums = hasPrev ? prevCounts.albums : 0;
-  const refArtists = hasPrev ? prevCounts.artists : 0;
-
   const cat = known || { tracks: 0, albums: 0, artists: 0 };
+  const prevCat = prevKnown || { tracks: 0, albums: 0, artists: 0 };
+
   const ring = (played, knownN) => {
     if(!knownN || knownN <= 0) return [Math.max(played, 1), 0.0001];
     const filled = Math.min(1, played / knownN);
@@ -2313,12 +2317,21 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
               const knownN = label === 'Tracks' ? cat.tracks
                            : label === 'Albums' ? cat.albums
                            : cat.artists;
-              const r = label === 'Tracks' ? refTracks
-                      : label === 'Albums' ? refAlbums
-                      : refArtists;
-              const ofLib = knownN ? (fmtNum(user) + ' of ' + fmtNum(knownN) + ' in library') : fmtNum(user);
-              if(!hasPrev) return ofLib;
-              return ofLib + '  ·  vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
+              const prevUser = label === 'Tracks' ? (prevCounts && prevCounts.tracks) || 0
+                             : label === 'Albums' ? (prevCounts && prevCounts.albums) || 0
+                             : (prevCounts && prevCounts.artists) || 0;
+              const prevKnownN = label === 'Tracks' ? prevCat.tracks
+                               : label === 'Albums' ? prevCat.albums
+                               : prevCat.artists;
+              const p = coveragePct(user, knownN);
+              const prevP = hasPrev ? coveragePct(prevUser, prevKnownN) : null;
+              let line = p != null
+                ? (p + '% of library · ' + fmtNum(user) + ' of ' + fmtNum(knownN))
+                : fmtNum(user);
+              if(hasPrev && prevP != null){
+                line += '  ·  vs. ' + prevP + '%' + (prevLabel ? ' ('+prevLabel+')' : '');
+              }
+              return line;
             }
           }
         }
@@ -2328,27 +2341,30 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
 
   const statsEl = document.getElementById(statsId);
   if(statsEl){
-    const sub = (user, knownN, r) => {
-      if(knownN){
-        const pct = Math.round(Math.min(1, user / knownN) * 1000) / 10;
-        let s = pct + '% of library';
-        if(hasPrev) s += ' · vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
-        return s;
+    // Side panel: % only. Counts live in the hover tooltip.
+    const row = (dot, title, user, knownN, prevUser, prevKnownN) => {
+      const p = coveragePct(user, knownN);
+      const prevP = hasPrev ? coveragePct(prevUser, prevKnownN) : null;
+      const primary = p != null ? (p + '%') : fmtNum(user);
+      let secondary = '';
+      if(hasPrev && prevP != null){
+        secondary = 'vs. ' + prevP + '%' + (prevLabel ? ' ('+prevLabel+')' : '');
+      } else if(!hasPrev){
+        secondary = 'of library';
       }
-      return hasPrev
-        ? 'vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '')
-        : 'all time';
-    };
-    const row = (dot, title, user, knownN, r) =>
-      '<div>' +
+      return '<div>' +
         '<div class="cs-label"><span class="cs-dot" style="background:'+dot+'"></span>'+title+'</div>' +
-        '<div class="cs-value">'+fmtNum(user)+'</div>' +
-        '<div class="cs-sub">'+sub(user, knownN, r)+'</div>' +
+        '<div class="cs-value">'+primary+'</div>' +
+        (secondary ? '<div class="cs-sub">'+secondary+'</div>' : '') +
       '</div>';
+    };
     statsEl.innerHTML =
-      row(tracksColor, 'Tracks', curCounts.tracks, cat.tracks, refTracks) +
-      row(albumsColor, 'Albums', curCounts.albums, cat.albums, refAlbums) +
-      row(artistsColor, 'Artists', curCounts.artists, cat.artists, refArtists);
+      row(tracksColor, 'Tracks', curCounts.tracks, cat.tracks,
+          hasPrev ? prevCounts.tracks : 0, prevCat.tracks) +
+      row(albumsColor, 'Albums', curCounts.albums, cat.albums,
+          hasPrev ? prevCounts.albums : 0, prevCat.albums) +
+      row(artistsColor, 'Artists', curCounts.artists, cat.artists,
+          hasPrev ? prevCounts.artists : 0, prevCat.artists);
   }
 }
 
@@ -2422,7 +2438,6 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
           labels: {
             boxWidth: 12,
             boxHeight: 12,
-            // Square markers — same as the other Chart.js legends on the site
             usePointStyle: false,
             color: cssColor('--color-text-muted'),
             font: { size: 11 }
@@ -2893,23 +2908,24 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Library coverage + fingerprint (Reports: period vs prior)
+  // Library coverage + fingerprint (Reports: period vs prior coverage %)
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);
     const prevLbl = prevKey ? periodLabelShort(type, prevKey) : '';
     const bounds = periodDateBounds(type, key);
     const known = knownCatalogCounts(bounds ? bounds.to : null);
+    const prevBounds = prevKey ? periodDateBounds(type, prevKey) : null;
+    const prevKnown = knownCatalogCounts(prevBounds ? prevBounds.to : null);
     renderMusicRatioChart(
       'reportMusicRatioChart', 'reportMusicRatioStats', 'reportMusicRatio',
-      curCounts, known, prevCounts, prevLbl
+      curCounts, known, prevCounts, prevKnown, prevLbl
     );
     const dayCount = periodDayCount(type, key) || 1;
     const curFp = computeListeningFingerprint(curScrobbles, dayCount, cur.activeDays, bounds);
     let prevFp = null;
     if(prevScrobbles.length && prevKey){
       const prevDays = periodDayCount(type, prevKey) || 1;
-      const prevBounds = periodDateBounds(type, prevKey);
       prevFp = computeListeningFingerprint(prevScrobbles, prevDays, prev.activeDays, prevBounds);
     }
     renderListeningFingerprintChart(

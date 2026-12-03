@@ -1930,7 +1930,7 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Music ratio: most recent year vs the year before it
+  // Music ratio + fingerprint: most recent year vs the year before it
   {
     const years = PERIOD_INDEXES && PERIOD_INDEXES.year ? PERIOD_INDEXES.year : [];
     const curYear = years.length ? years[years.length-1] : null;
@@ -1939,14 +1939,23 @@ function paintOverview(DATA){
     const prevYearScr = prevYear ? scrobblesInPeriod(ENRICHED, 'year', prevYear) : [];
     const curCounts = uniqueEntityCounts(curYearScr);
     const prevCounts = uniqueEntityCounts(prevYearScr);
+    const prevLbl = prevYear ? periodLabelShort('year', prevYear) : '';
     renderMusicRatioChart(
       'musicRatioChart', 'musicRatioStats', 'musicRatio',
-      curCounts, prevCounts, prevYear ? periodLabelShort('year', prevYear) : ''
+      curCounts, prevCounts, prevLbl
     );
-    const {activeDays: yearActive} = streakStats(curYearScr);
-    const yearSpan = periodDayCount('year', curYear) || 365;
-    const fp = computeListeningFingerprint(curYearScr, curCounts.tracks, yearSpan, yearActive);
-    renderListeningFingerprintChart('listeningFingerprintChart', 'listeningFingerprint', fp);
+    const {activeDays: curActive} = streakStats(curYearScr);
+    const curSpan = curYear ? periodDayCount('year', curYear) : (DATA.span_days || 1);
+    const curFp = computeListeningFingerprint(curYearScr, curCounts.tracks, curSpan, curActive);
+    let prevFp = null;
+    if(prevYearScr.length){
+      const {activeDays: prevActive} = streakStats(prevYearScr);
+      const prevSpan = periodDayCount('year', prevYear);
+      prevFp = computeListeningFingerprint(prevYearScr, prevCounts.tracks, prevSpan, prevActive);
+    }
+    renderListeningFingerprintChart(
+      'listeningFingerprintChart', 'listeningFingerprint', curFp, prevFp, prevLbl
+    );
   }
 
   renderRankedList('artistList', DATA.top_artists, d=>d.artist, d=>'', 'artist', null, null, DATA.unique_artists);
@@ -2113,15 +2122,7 @@ function periodLabelShort(type, key){
   return String(key);
 }
 
-// Listening-fingerprint "typical" baselines on a 0–1 scale (illustrative).
-const FINGERPRINT_GLOBAL = {
-  consistency: 0.55,
-  discovery: 0.50,
-  variance: 0.48,
-  concentration: 0.42,
-  replay: 0.52
-};
-
+// Five fingerprint axes (0–1) from a scrobble slice.
 function computeListeningFingerprint(s, uniqueTracks, spanDays, activeDays){
   const n = (s && s.length) || 1;
   const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
@@ -2143,8 +2144,13 @@ function computeListeningFingerprint(s, uniqueTracks, spanDays, activeDays){
   return { consistency, discovery, variance, concentration, replay };
 }
 
+function fingerprintToRadar(fp){
+  return [
+    fp.consistency, fp.discovery, fp.variance, fp.concentration, fp.replay
+  ].map(v => Math.round(v * 1000) / 10);
+}
+
 // Music ratio rings: current period uniques vs previous period uniques.
-// canvasId / statsId identify Overview vs Report instances.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2156,7 +2162,6 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   const emptyColor = cssColor('--color-listening-clock-empty');
 
   const hasPrev = prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists);
-  // Reference is previous period's count; if missing, show a full ring for the current value.
   const ring = (user, refN) => {
     if(!hasPrev || !refN) return [Math.max(user, 1), 0.0001];
     const filled = Math.min(user, refN);
@@ -2240,55 +2245,48 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   }
 }
 
-function renderListeningFingerprintChart(canvasId, chartKey, fp){
+// Radar: current period fingerprint vs previous period fingerprint (same metrics).
+// prevFp null → only "This period" series is drawn.
+function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
 
   const labels = ['Consistency', 'Discovery rate', 'Variance', 'Concentration', 'Replay rate'];
-  const you = [
-    fp.consistency, fp.discovery, fp.variance, fp.concentration, fp.replay
-  ].map(v => Math.round(v * 1000) / 10);
-  const global = [
-    FINGERPRINT_GLOBAL.consistency,
-    FINGERPRINT_GLOBAL.discovery,
-    FINGERPRINT_GLOBAL.variance,
-    FINGERPRINT_GLOBAL.concentration,
-    FINGERPRINT_GLOBAL.replay
-  ].map(v => Math.round(v * 1000) / 10);
-
+  const you = fingerprintToRadar(curFp);
   const youColor = cssColor('--color-accent');
-  const globalColor = cssColor('--color-text-faint');
+  const prevColor = cssColor('--color-text-faint');
   const gridColor = cssColor('--color-chart-grid');
+
+  const datasets = [
+    {
+      label: 'This period',
+      data: you,
+      borderColor: youColor,
+      backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
+      pointBackgroundColor: youColor,
+      pointBorderColor: youColor,
+      pointRadius: 3,
+      borderWidth: 2
+    }
+  ];
+  if(prevFp){
+    datasets.push({
+      label: prevLabel ? 'Previous ('+prevLabel+')' : 'Previous period',
+      data: fingerprintToRadar(prevFp),
+      borderColor: prevColor,
+      backgroundColor: 'rgba(164,147,127,0.12)',
+      pointBackgroundColor: prevColor,
+      pointBorderColor: prevColor,
+      pointRadius: 3,
+      borderWidth: 1.5,
+      borderDash: [4, 3]
+    });
+  }
 
   CHART_REFS[chartKey] = new Chart(canvas, {
     type: 'radar',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: 'You',
-          data: you,
-          borderColor: youColor,
-          backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
-          pointBackgroundColor: youColor,
-          pointBorderColor: youColor,
-          pointRadius: 3,
-          borderWidth: 2
-        },
-        {
-          label: 'Typical',
-          data: global,
-          borderColor: globalColor,
-          backgroundColor: 'rgba(164,147,127,0.12)',
-          pointBackgroundColor: globalColor,
-          pointBorderColor: globalColor,
-          pointRadius: 3,
-          borderWidth: 1.5,
-          borderDash: [4, 3]
-        }
-      ]
-    },
+    data: { labels, datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
@@ -2788,7 +2786,7 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Music ratio + fingerprint for the active report period vs prior period
+  // Music ratio + fingerprint: active report period vs prior period
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);
@@ -2798,8 +2796,15 @@ function renderReport(){
       curCounts, prevCounts, prevLbl
     );
     const dayCount = periodDayCount(type, key) || 1;
-    const fp = computeListeningFingerprint(curScrobbles, curCounts.tracks, dayCount, cur.activeDays);
-    renderListeningFingerprintChart('reportListeningFingerprintChart', 'reportListeningFingerprint', fp);
+    const curFp = computeListeningFingerprint(curScrobbles, curCounts.tracks, dayCount, cur.activeDays);
+    let prevFp = null;
+    if(prevScrobbles.length && prevKey){
+      const prevDays = periodDayCount(type, prevKey) || 1;
+      prevFp = computeListeningFingerprint(prevScrobbles, prevCounts.tracks, prevDays, prev.activeDays);
+    }
+    renderListeningFingerprintChart(
+      'reportListeningFingerprintChart', 'reportListeningFingerprint', curFp, prevFp, prevLbl
+    );
   }
 
   // ---- quick facts ----

@@ -591,3 +591,16 @@
   .cmp{ font-family:'JetBrains Mono',monospace; font-size:12px; font-weight:400; }
   .cmp.up{ color:var(--color-positive); }
   .cmp.down{ color:var(--color-negative); }
+  /* Music ratio side labels */
+  #musicRatioStats .cs-value,
+  #reportMusicRatioStats .cs-value{ font-size:28px; }
+  #musicRatioStats .cs-sub,
+  #reportMusicRatioStats .cs-sub{
+    font-family:'JetBrains Mono',monospace;
+    font-size:11px; color:var(--color-text-faint); margin-top:2px;
+  }
+  #musicRatioStats .cs-dot,
+  #reportMusicRatioStats .cs-dot{
+    display:inline-block; width:8px; height:8px; border-radius:50%;
+    margin-right:6px; vertical-align:middle;
+  }

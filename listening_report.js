@@ -1930,6 +1930,24 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
+  // Music ratio: most recent year vs the year before it
+  {
+    const years = PERIOD_INDEXES && PERIOD_INDEXES.year ? PERIOD_INDEXES.year : [];
+    const curYear = years.length ? years[years.length-1] : null;
+    const prevYear = years.length > 1 ? years[years.length-2] : (curYear ? String(Number(curYear)-1) : null);
+    const curYearScr = curYear ? scrobblesInPeriod(ENRICHED, 'year', curYear) : ENRICHED;
+    const prevYearScr = prevYear ? scrobblesInPeriod(ENRICHED, 'year', prevYear) : [];
+    const curCounts = uniqueEntityCounts(curYearScr);
+    const prevCounts = uniqueEntityCounts(prevYearScr);
+    renderMusicRatioChart(
+      'musicRatioChart', 'musicRatioStats', 'musicRatio',
+      curCounts, prevCounts, prevYear ? periodLabelShort('year', prevYear) : ''
+    );
+    const {activeDays: yearActive} = streakStats(curYearScr);
+    const yearSpan = periodDayCount('year', curYear) || 365;
+    const fp = computeListeningFingerprint(curYearScr, curCounts.tracks, yearSpan, yearActive);
+    renderListeningFingerprintChart('listeningFingerprintChart', 'listeningFingerprint', fp);
+  }
 
   renderRankedList('artistList', DATA.top_artists, d=>d.artist, d=>'', 'artist', null, null, DATA.unique_artists);
   renderRankedList('trackList', DATA.top_tracks, d=>d.track, d=>d.artist, 'track', null, d=>d.album ? formatAlbumTitle(d.artist, d.album) : '', DATA.unique_tracks);
@@ -2066,6 +2084,253 @@ function populatePeriodSelect(){
 
 function destroyChart(key){
   if(CHART_REFS[key]){ CHART_REFS[key].destroy(); CHART_REFS[key]=null; }
+}
+
+// Unique artist / album / track counts for a scrobble slice.
+function uniqueEntityCounts(scrobbles){
+  const artists = new Set(), albums = new Set(), tracks = new Set();
+  (scrobbles||[]).forEach(r=>{
+    artists.add(typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : r.artist);
+    albums.add(albumKey(r));
+    tracks.add(trackKey(r.artist, r.track));
+  });
+  return { tracks: tracks.size, albums: albums.size, artists: artists.size };
+}
+
+// Short period label for "vs. N (Aug 2025)" style side stats.
+function periodLabelShort(type, key){
+  if(!key) return '';
+  if(type==='year') return String(key);
+  if(type==='month'){
+    const [y,m] = key.split('-').map(Number);
+    const names = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    return names[m-1]+' '+y;
+  }
+  if(type==='week'){
+    const start = new Date(key+'T00:00:00Z');
+    return start.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
+  }
+  return String(key);
+}
+
+// Listening-fingerprint "typical" baselines on a 0–1 scale (illustrative).
+const FINGERPRINT_GLOBAL = {
+  consistency: 0.55,
+  discovery: 0.50,
+  variance: 0.48,
+  concentration: 0.42,
+  replay: 0.52
+};
+
+function computeListeningFingerprint(s, uniqueTracks, spanDays, activeDays){
+  const n = (s && s.length) || 1;
+  const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
+  const discovery = Math.min(1, uniqueTracks / n);
+  const hours = hourPattern(s || []);
+  const hourTotal = hours.reduce((a,b)=>a+b, 0) || 1;
+  let entropy = 0;
+  hours.forEach(c=>{
+    if(!c) return;
+    const p = c / hourTotal;
+    entropy -= p * Math.log(p);
+  });
+  const variance = Math.min(1, entropy / Math.log(24));
+  const artistCounts = {};
+  (s||[]).forEach(r=>{ artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1; });
+  const top5 = Object.values(artistCounts).sort((a,b)=>b-a).slice(0, 5);
+  const concentration = Math.min(1, top5.reduce((a,b)=>a+b, 0) / n);
+  const replay = Math.min(1, Math.max(0, 1 - uniqueTracks / n));
+  return { consistency, discovery, variance, concentration, replay };
+}
+
+// Music ratio rings: current period uniques vs previous period uniques.
+// canvasId / statsId identify Overview vs Report instances.
+function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCounts, prevLabel){
+  destroyChart(chartKey);
+  const canvas = document.getElementById(canvasId);
+  if(!canvas) return;
+
+  const tracksColor = cssColor('--color-secondary');
+  const albumsColor = cssColor('--color-positive');
+  const artistsColor = cssColor('--color-accent');
+  const emptyColor = cssColor('--color-listening-clock-empty');
+
+  const hasPrev = prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists);
+  // Reference is previous period's count; if missing, show a full ring for the current value.
+  const ring = (user, refN) => {
+    if(!hasPrev || !refN) return [Math.max(user, 1), 0.0001];
+    const filled = Math.min(user, refN);
+    const rest = Math.max(0, refN - filled);
+    return rest === 0 && user >= refN ? [1, 0] : [filled, rest || 0.0001];
+  };
+  const refTracks = hasPrev ? prevCounts.tracks : 0;
+  const refAlbums = hasPrev ? prevCounts.albums : 0;
+  const refArtists = hasPrev ? prevCounts.artists : 0;
+
+  CHART_REFS[chartKey] = new Chart(canvas, {
+    type: 'doughnut',
+    data: {
+      datasets: [
+        {
+          label: 'Tracks',
+          data: ring(curCounts.tracks, refTracks),
+          backgroundColor: [tracksColor, emptyColor],
+          borderWidth: 0,
+          weight: 1.15
+        },
+        {
+          label: 'Albums',
+          data: ring(curCounts.albums, refAlbums),
+          backgroundColor: [albumsColor, emptyColor],
+          borderWidth: 0,
+          weight: 1.0
+        },
+        {
+          label: 'Artists',
+          data: ring(curCounts.artists, refArtists),
+          backgroundColor: [artistsColor, emptyColor],
+          borderWidth: 0,
+          weight: 0.85
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: '42%',
+      rotation: -90 * Math.PI / 180,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => items[0] ? items[0].dataset.label : '',
+            label: ctx => {
+              if(ctx.dataIndex !== 0) return '';
+              const label = ctx.dataset.label;
+              const user = label === 'Tracks' ? curCounts.tracks
+                         : label === 'Albums' ? curCounts.albums
+                         : curCounts.artists;
+              const r = label === 'Tracks' ? refTracks
+                      : label === 'Albums' ? refAlbums
+                      : refArtists;
+              if(!hasPrev) return fmtNum(user);
+              return fmtNum(user) + '  ·  vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
+            }
+          }
+        }
+      }
+    }
+  });
+
+  const statsEl = document.getElementById(statsId);
+  if(statsEl){
+    const vs = (r) => hasPrev
+      ? 'vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '')
+      : 'no prior period';
+    const row = (dot, title, user, r) =>
+      '<div>' +
+        '<div class="cs-label"><span class="cs-dot" style="background:'+dot+'"></span>'+title+'</div>' +
+        '<div class="cs-value">'+fmtNum(user)+'</div>' +
+        '<div class="cs-sub">'+vs(r)+'</div>' +
+      '</div>';
+    statsEl.innerHTML =
+      row(tracksColor, 'Tracks', curCounts.tracks, refTracks) +
+      row(albumsColor, 'Albums', curCounts.albums, refAlbums) +
+      row(artistsColor, 'Artists', curCounts.artists, refArtists);
+  }
+}
+
+function renderListeningFingerprintChart(canvasId, chartKey, fp){
+  destroyChart(chartKey);
+  const canvas = document.getElementById(canvasId);
+  if(!canvas) return;
+
+  const labels = ['Consistency', 'Discovery rate', 'Variance', 'Concentration', 'Replay rate'];
+  const you = [
+    fp.consistency, fp.discovery, fp.variance, fp.concentration, fp.replay
+  ].map(v => Math.round(v * 1000) / 10);
+  const global = [
+    FINGERPRINT_GLOBAL.consistency,
+    FINGERPRINT_GLOBAL.discovery,
+    FINGERPRINT_GLOBAL.variance,
+    FINGERPRINT_GLOBAL.concentration,
+    FINGERPRINT_GLOBAL.replay
+  ].map(v => Math.round(v * 1000) / 10);
+
+  const youColor = cssColor('--color-accent');
+  const globalColor = cssColor('--color-text-faint');
+  const gridColor = cssColor('--color-chart-grid');
+
+  CHART_REFS[chartKey] = new Chart(canvas, {
+    type: 'radar',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: 'You',
+          data: you,
+          borderColor: youColor,
+          backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
+          pointBackgroundColor: youColor,
+          pointBorderColor: youColor,
+          pointRadius: 3,
+          borderWidth: 2
+        },
+        {
+          label: 'Typical',
+          data: global,
+          borderColor: globalColor,
+          backgroundColor: 'rgba(164,147,127,0.12)',
+          pointBackgroundColor: globalColor,
+          pointBorderColor: globalColor,
+          pointRadius: 3,
+          borderWidth: 1.5,
+          borderDash: [4, 3]
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        r: {
+          min: 0,
+          max: 100,
+          ticks: {
+            stepSize: 25,
+            showLabelBackdrop: false,
+            color: cssColor('--color-text-faint'),
+            font: { size: 10 }
+          },
+          grid: { color: gridColor },
+          angleLines: { color: gridColor },
+          pointLabels: {
+            color: cssColor('--color-text-muted'),
+            font: { size: 11, family: "'Work Sans', sans-serif" }
+          }
+        }
+      },
+      plugins: {
+        legend: {
+          position: 'top',
+          align: 'end',
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            usePointStyle: true,
+            pointStyle: 'circle',
+            color: cssColor('--color-text-muted'),
+            font: { size: 11 }
+          }
+        },
+        tooltip: {
+          callbacks: {
+            label: ctx => ctx.dataset.label + ': ' + ctx.parsed.r
+          }
+        }
+      }
+    }
+  });
 }
 
 // "% Canadian, with dashed target line" chart, shared by the Overview tab's
@@ -2521,6 +2786,20 @@ function renderReport(){
     CHART_REFS.decade = renderDecadeBarChart('reportDecadeChart', cur.decades, cur.n, goToLibraryByDecade);
   } else {
     document.getElementById('reportDecadeCard').style.display = 'none';
+  }
+
+  // Music ratio + fingerprint for the active report period vs prior period
+  {
+    const curCounts = uniqueEntityCounts(curScrobbles);
+    const prevCounts = uniqueEntityCounts(prevScrobbles);
+    const prevLbl = prevKey ? periodLabelShort(type, prevKey) : '';
+    renderMusicRatioChart(
+      'reportMusicRatioChart', 'reportMusicRatioStats', 'reportMusicRatio',
+      curCounts, prevCounts, prevLbl
+    );
+    const dayCount = periodDayCount(type, key) || 1;
+    const fp = computeListeningFingerprint(curScrobbles, curCounts.tracks, dayCount, cur.activeDays);
+    renderListeningFingerprintChart('reportListeningFingerprintChart', 'reportListeningFingerprint', fp);
   }
 
   // ---- quick facts ----

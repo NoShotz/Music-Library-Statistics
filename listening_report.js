@@ -2100,7 +2100,6 @@ function uniqueEntityCounts(scrobbles){
   return { tracks: tracks.size, albums: albums.size, artists: artists.size };
 }
 
-// Short period label for "vs. N (Aug 2025)" style side stats.
 function periodLabelShort(type, key){
   if(!key) return '';
   if(type==='year') return String(key);
@@ -2116,7 +2115,6 @@ function periodLabelShort(type, key){
   return String(key);
 }
 
-// Date bounds for a report period key (for discovery first-seen checks).
 function periodDateBounds(type, key){
   if(!key) return null;
   if(type==='year'){
@@ -2140,7 +2138,6 @@ function periodDateBounds(type, key){
   return null;
 }
 
-// Normalized Shannon entropy of a count map (0–1). Higher = more evenly spread.
 function normalizedEntropy(counts, total){
   const keys = Object.keys(counts);
   if(keys.length < 2 || !total) return 0;
@@ -2153,13 +2150,6 @@ function normalizedEntropy(counts, total){
   return maxEntropy > 0 ? Math.min(1, entropy / maxEntropy) : 0;
 }
 
-// Listening fingerprint metrics (0–1; radar shows percentages).
-//
-//   Consistency   — active days / days in period
-//   Discovery     — mean of (new artists, albums, tracks) / uniques in period
-//   Variance      — mean of artist/album/track mix entropy (diversity)
-//   Concentration — share of scrobbles on top 5 artists
-//   Replay rate   — share of scrobbles that are not a track's first play
 function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const list = s || [];
   const n = list.length || 1;
@@ -2179,7 +2169,6 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const uniqueAlbums = Object.keys(albumCounts).length || 1;
   const uniqueTracks = Object.keys(trackCounts).length || 1;
 
-  // Discovery: mean of (new artists, new albums, new tracks) ratios
   let discovery;
   if(dateBounds && GLOBAL_FIRST){
     const {from, to} = dateBounds;
@@ -2213,18 +2202,15 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     ) / 3);
   }
 
-  // Variance: mean entropy across artists, albums, and tracks
   const variance = (
     normalizedEntropy(artistCounts, n) +
     normalizedEntropy(albumCounts, n) +
     normalizedEntropy(trackCounts, n)
   ) / 3;
 
-  // Concentration: top 5 artists' share
   const top5 = Object.values(artistCounts).sort((a,b)=>b-a).slice(0, 5);
   const concentration = Math.min(1, top5.reduce((a,b)=>a+b, 0) / n);
 
-  // Replay rate: scrobbles beyond each track's first play in this slice
   const replay = Math.min(1, Math.max(0, (n - uniqueTracks) / n));
 
   return { consistency, discovery, variance, concentration, replay };
@@ -2236,10 +2222,11 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio rings. Colors match discovery chart tokens:
-//   tracks  → --color-discovery-tracks  (sage)
-//   albums  → --color-discovery-albums  (teal)
-//   artists → --color-discovery-artists (ochre)
+// Music ratio rings.
+// Arc length is proportional to the absolute current count, scaled so the
+// largest of tracks/albums/artists is a full ring. Previous-period numbers
+// appear only in the side stats / tooltip — they do not shrink the arcs.
+// Colors match discovery chart tokens.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2251,16 +2238,17 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   const emptyColor = cssColor('--color-listening-clock-empty');
 
   const hasPrev = !!(prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists));
-  const ring = (user, refN) => {
-    if(!hasPrev) return [Math.max(user, 1), 0.0001];
-    if(!refN) return [Math.max(user, 1), 0.0001];
-    const filled = Math.min(user, refN);
-    const rest = Math.max(0, refN - filled);
-    return rest === 0 && user >= refN ? [1, 0] : [filled, rest || 0.0001];
-  };
   const refTracks = hasPrev ? prevCounts.tracks : 0;
   const refAlbums = hasPrev ? prevCounts.albums : 0;
   const refArtists = hasPrev ? prevCounts.artists : 0;
+
+  // Shared scale: largest current count fills a full ring
+  const maxVal = Math.max(curCounts.tracks, curCounts.albums, curCounts.artists, 1);
+  const ring = (user) => {
+    const filled = user / maxVal;
+    const rest = Math.max(0, 1 - filled);
+    return rest < 1e-6 ? [1, 0] : [filled, rest];
+  };
 
   CHART_REFS[chartKey] = new Chart(canvas, {
     type: 'doughnut',
@@ -2268,21 +2256,21 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
       datasets: [
         {
           label: 'Tracks',
-          data: ring(curCounts.tracks, refTracks),
+          data: ring(curCounts.tracks),
           backgroundColor: [tracksColor, emptyColor],
           borderWidth: 0,
           weight: 1.15
         },
         {
           label: 'Albums',
-          data: ring(curCounts.albums, refAlbums),
+          data: ring(curCounts.albums),
           backgroundColor: [albumsColor, emptyColor],
           borderWidth: 0,
           weight: 1.0
         },
         {
           label: 'Artists',
-          data: ring(curCounts.artists, refArtists),
+          data: ring(curCounts.artists),
           backgroundColor: [artistsColor, emptyColor],
           borderWidth: 0,
           weight: 0.85

@@ -1930,17 +1930,17 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Overview = all collected data vs full library catalog (no prior period)
+  // Overview = all-time played vs everything ever known (rings will be full)
   {
     const curCounts = {
       tracks: DATA.unique_tracks,
       albums: DATA.unique_albums,
       artists: DATA.unique_artists
     };
-    const catalog = libraryCatalogCounts(null);
+    const known = knownCatalogCounts(null);
     renderMusicRatioChart(
       'musicRatioChart', 'musicRatioStats', 'musicRatio',
-      curCounts, catalog, null, null
+      curCounts, known, null, null
     );
     const fp = computeListeningFingerprint(
       ENRICHED,
@@ -2139,59 +2139,26 @@ function periodDateBounds(type, key){
   return null;
 }
 
-// Catalog size from library_data.json for Music ratio full-ring denominators.
-// Multi-artist albums (otherArtists) are counted once: identity is the sorted
-// set of participating artists + normalized album title, matching albumKey().
-// Tracks under those albums are deduped the same way. Optional asOfYear drops
-// releases with year > asOfYear; undated releases are always kept.
-function libraryCatalogCounts(asOfYear){
+// Artists / albums / tracks known by a given date (inclusive YYYY-MM-DD).
+// "Known" = first scrobbled on or before asOfDateStr (from GLOBAL_FIRST).
+// Multi-artist albums are already a single key in firstAlbum via albumKey().
+// asOfDateStr null → everything ever known (all-time).
+function knownCatalogCounts(asOfDateStr){
   const empty = { tracks: 0, albums: 0, artists: 0 };
-  if(!LIBRARY || !Array.isArray(LIBRARY.artists)) return empty;
+  if(!GLOBAL_FIRST) return empty;
+  const ok = (dateStr) => !asOfDateStr || (dateStr && dateStr <= asOfDateStr);
 
-  const seenAlbums = new Set();
-  const seenTracks = new Set();
-  const seenArtists = new Set();
-
-  LIBRARY.artists.forEach(a=>{
-    const primary = normArtist(a.artist);
-    let artistIncluded = false;
-
-    (a.albums||[]).forEach(al=>{
-      const y = al.year != null ? Number(al.year) : null;
-      if(asOfYear != null && y != null && y > asOfYear) return;
-
-      const participants = new Set([primary]);
-      (al.otherArtists||[]).forEach(o => participants.add(normArtist(o)));
-      const albumId = Array.from(participants).sort().join('|') + '|||' + normAlbum(al.album);
-
-      if(!seenAlbums.has(albumId)){
-        seenAlbums.add(albumId);
-      }
-      artistIncluded = true;
-
-      (al.tracks||[]).forEach(t=>{
-        const trackId = albumId + '|||' + normTrack(t.title);
-        if(!seenTracks.has(trackId)){
-          seenTracks.add(trackId);
-        }
-      });
-    });
-
-    if(artistIncluded) seenArtists.add(primary);
+  let artists = 0, albums = 0, tracks = 0;
+  Object.values(GLOBAL_FIRST.firstArtist||{}).forEach(r=>{
+    if(ok(r.dateStr)) artists++;
   });
-
-  return {
-    tracks: seenTracks.size,
-    albums: seenAlbums.size,
-    artists: seenArtists.size
-  };
-}
-
-function periodEndYear(type, key){
-  if(!key) return null;
-  if(type==='year') return Number(key);
-  if(type==='month' || type==='week') return Number(String(key).slice(0, 4));
-  return null;
+  Object.values(GLOBAL_FIRST.firstAlbum||{}).forEach(r=>{
+    if(ok(r.dateStr)) albums++;
+  });
+  Object.values(GLOBAL_FIRST.firstTrack||{}).forEach(r=>{
+    if(ok(r.dateStr)) tracks++;
+  });
+  return { tracks, albums, artists };
 }
 
 function normalizedEntropy(counts, total){
@@ -2277,10 +2244,9 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio: arc = unique played / catalog size (full ring = every known
-// entity in library_data.json as of the period end). Multi-artist albums are
-// already deduped in libraryCatalogCounts.
-function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, prevCounts, prevLabel){
+// Music ratio: arc = unique played in period / known by period end.
+// Full ring = every artist/album/track first heard on or before the period end.
+function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
@@ -2295,10 +2261,10 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, 
   const refAlbums = hasPrev ? prevCounts.albums : 0;
   const refArtists = hasPrev ? prevCounts.artists : 0;
 
-  const cat = catalog || { tracks: 0, albums: 0, artists: 0 };
-  const ring = (played, known) => {
-    if(!known || known <= 0) return [Math.max(played, 1), 0.0001];
-    const filled = Math.min(1, played / known);
+  const cat = known || { tracks: 0, albums: 0, artists: 0 };
+  const ring = (played, knownN) => {
+    if(!knownN || knownN <= 0) return [Math.max(played, 1), 0.0001];
+    const filled = Math.min(1, played / knownN);
     const rest = Math.max(0, 1 - filled);
     return rest < 1e-6 ? [1, 0] : [filled, rest];
   };
@@ -2346,15 +2312,15 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, 
               const user = label === 'Tracks' ? curCounts.tracks
                          : label === 'Albums' ? curCounts.albums
                          : curCounts.artists;
-              const known = label === 'Tracks' ? cat.tracks
-                          : label === 'Albums' ? cat.albums
-                          : cat.artists;
+              const knownN = label === 'Tracks' ? cat.tracks
+                           : label === 'Albums' ? cat.albums
+                           : cat.artists;
               const r = label === 'Tracks' ? refTracks
                       : label === 'Albums' ? refAlbums
                       : refArtists;
-              const ofCat = known ? (fmtNum(user) + ' of ' + fmtNum(known) + ' in library') : fmtNum(user);
-              if(!hasPrev) return ofCat;
-              return ofCat + '  ·  vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
+              const ofKnown = knownN ? (fmtNum(user) + ' of ' + fmtNum(knownN) + ' known') : fmtNum(user);
+              if(!hasPrev) return ofKnown;
+              return ofKnown + '  ·  vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
             }
           }
         }
@@ -2364,10 +2330,10 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, 
 
   const statsEl = document.getElementById(statsId);
   if(statsEl){
-    const sub = (user, known, r) => {
-      if(known){
-        const pct = Math.round(Math.min(1, user / known) * 1000) / 10;
-        let s = pct + '% of library';
+    const sub = (user, knownN, r) => {
+      if(knownN){
+        const pct = Math.round(Math.min(1, user / knownN) * 1000) / 10;
+        let s = pct + '% of known';
         if(hasPrev) s += ' · vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '');
         return s;
       }
@@ -2375,11 +2341,11 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, 
         ? 'vs. ' + fmtNum(r) + (prevLabel ? ' ('+prevLabel+')' : '')
         : 'all time';
     };
-    const row = (dot, title, user, known, r) =>
+    const row = (dot, title, user, knownN, r) =>
       '<div>' +
         '<div class="cs-label"><span class="cs-dot" style="background:'+dot+'"></span>'+title+'</div>' +
         '<div class="cs-value">'+fmtNum(user)+'</div>' +
-        '<div class="cs-sub">'+sub(user, known, r)+'</div>' +
+        '<div class="cs-sub">'+sub(user, knownN, r)+'</div>' +
       '</div>';
     statsEl.innerHTML =
       row(tracksColor, 'Tracks', curCounts.tracks, cat.tracks, refTracks) +
@@ -2929,19 +2895,19 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Reports: played in period / catalog as of period end; side stats vs prior period
+  // Reports: played in period / known by period end (first-scrobbled on or before end date)
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);
     const prevLbl = prevKey ? periodLabelShort(type, prevKey) : '';
-    const catalog = libraryCatalogCounts(periodEndYear(type, key));
+    const bounds = periodDateBounds(type, key);
+    const known = knownCatalogCounts(bounds ? bounds.to : null);
     renderMusicRatioChart(
       'reportMusicRatioChart', 'reportMusicRatioStats', 'reportMusicRatio',
-      curCounts, catalog, prevCounts, prevLbl
+      curCounts, known, prevCounts, prevLbl
     );
     const dayCount = periodDayCount(type, key) || 1;
-    const curBounds = periodDateBounds(type, key);
-    const curFp = computeListeningFingerprint(curScrobbles, dayCount, cur.activeDays, curBounds);
+    const curFp = computeListeningFingerprint(curScrobbles, dayCount, cur.activeDays, bounds);
     let prevFp = null;
     if(prevScrobbles.length && prevKey){
       const prevDays = periodDayCount(type, prevKey) || 1;

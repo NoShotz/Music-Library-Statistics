@@ -2144,7 +2144,10 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio rings.
+// Music ratio rings. Colors match discovery chart tokens:
+//   tracks  → --color-discovery-tracks  (sage)
+//   albums  → --color-discovery-albums  (teal)
+//   artists → --color-discovery-artists (ochre)
 // With prevCounts: arcs are current/previous (Reports).
 // Without: full rings for all-time Overview — no comparison series.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCounts, prevLabel){
@@ -2152,9 +2155,9 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, prevCount
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
 
-  const tracksColor = cssColor('--color-secondary');
-  const albumsColor = cssColor('--color-positive');
-  const artistsColor = cssColor('--color-accent');
+  const tracksColor = cssColor('--color-discovery-tracks');
+  const albumsColor = cssColor('--color-discovery-albums');
+  const artistsColor = cssColor('--color-discovery-artists');
   const emptyColor = cssColor('--color-listening-clock-empty');
 
   const hasPrev = !!(prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists));

@@ -1937,7 +1937,7 @@ function paintOverview(DATA){
       albums: DATA.unique_albums,
       artists: DATA.unique_artists
     };
-    const catalog = libraryCatalogCounts(null); // full catalog
+    const catalog = libraryCatalogCounts(null);
     renderMusicRatioChart(
       'musicRatioChart', 'musicRatioStats', 'musicRatio',
       curCounts, catalog, null, null
@@ -2139,31 +2139,54 @@ function periodDateBounds(type, key){
   return null;
 }
 
-// Catalog size from library_data.json, optionally limited to releases
-// known as of asOfYear (album.year <= asOfYear). Entries with no year
-// are always included. Used as the Music ratio "full ring" denominator:
-// you've filled the ring when you've played every known entity in the catalog.
+// Catalog size from library_data.json for Music ratio full-ring denominators.
+// Multi-artist albums (otherArtists) are counted once: identity is the sorted
+// set of participating artists + normalized album title, matching albumKey().
+// Tracks under those albums are deduped the same way. Optional asOfYear drops
+// releases with year > asOfYear; undated releases are always kept.
 function libraryCatalogCounts(asOfYear){
   const empty = { tracks: 0, albums: 0, artists: 0 };
   if(!LIBRARY || !Array.isArray(LIBRARY.artists)) return empty;
 
-  let tracks = 0, albums = 0, artists = 0;
+  const seenAlbums = new Set();
+  const seenTracks = new Set();
+  const seenArtists = new Set();
+
   LIBRARY.artists.forEach(a=>{
-    let artistHasAlbum = false;
+    const primary = normArtist(a.artist);
+    let artistIncluded = false;
+
     (a.albums||[]).forEach(al=>{
       const y = al.year != null ? Number(al.year) : null;
-      // Keep undated releases; when asOfYear is set, drop future releases.
       if(asOfYear != null && y != null && y > asOfYear) return;
-      artistHasAlbum = true;
-      albums++;
-      tracks += (al.tracks||[]).length;
+
+      const participants = new Set([primary]);
+      (al.otherArtists||[]).forEach(o => participants.add(normArtist(o)));
+      const albumId = Array.from(participants).sort().join('|') + '|||' + normAlbum(al.album);
+
+      if(!seenAlbums.has(albumId)){
+        seenAlbums.add(albumId);
+      }
+      artistIncluded = true;
+
+      (al.tracks||[]).forEach(t=>{
+        const trackId = albumId + '|||' + normTrack(t.title);
+        if(!seenTracks.has(trackId)){
+          seenTracks.add(trackId);
+        }
+      });
     });
-    if(artistHasAlbum) artists++;
+
+    if(artistIncluded) seenArtists.add(primary);
   });
-  return { tracks, albums, artists };
+
+  return {
+    tracks: seenTracks.size,
+    albums: seenAlbums.size,
+    artists: seenArtists.size
+  };
 }
 
-// Year to treat as "end of period" for catalog filtering.
 function periodEndYear(type, key){
   if(!key) return null;
   if(type==='year') return Number(key);
@@ -2254,9 +2277,9 @@ function fingerprintToRadar(fp){
   ].map(v => Math.round(v * 1000) / 10);
 }
 
-// Music ratio rings: arc = unique played / catalog size (full ring = every
-// known artist/album/track in library_data.json as of the period end).
-// prevCounts/prevLabel are only for the side-stat comparison text.
+// Music ratio: arc = unique played / catalog size (full ring = every known
+// entity in library_data.json as of the period end). Multi-artist albums are
+// already deduped in libraryCatalogCounts.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, prevCounts, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
@@ -2273,8 +2296,6 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, catalog, 
   const refArtists = hasPrev ? prevCounts.artists : 0;
 
   const cat = catalog || { tracks: 0, albums: 0, artists: 0 };
-  // Full ring when played count reaches catalog size for that entity type.
-  // Fall back to a full ring for the value if the catalog is empty/missing.
   const ring = (played, known) => {
     if(!known || known <= 0) return [Math.max(played, 1), 0.0001];
     const filled = Math.min(1, played / known);

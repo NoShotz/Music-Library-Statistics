@@ -1062,8 +1062,7 @@ function canadianBucketsFor(scrobbles, buckets, keyOf, isPast){
 }
 
 
-// Shrink daily Canadian % toward the period average so thin days don't
-// swing wildly. Apply only to rows that still have scrobbles.
+// Shrink daily Canadian % toward the period average (strength ≈ phantom scrobbles).
 function smoothCanadianDailyRows(rows, strength){
   if(!rows || !rows.length) return rows;
   const k = strength == null ? 8 : strength;
@@ -1081,6 +1080,29 @@ function smoothCanadianDailyRows(rows, strength){
     const can = (r.pct / 100) * r.total;
     const smoothed = (can + prior * k) / (r.total + k);
     return Object.assign({}, r, { pct: Math.round(smoothed * 1000) / 10 });
+  });
+}
+
+// Volume-weighted rolling average over neighbouring *active* days (by index in
+// the already-filtered series). Softens year-long daily spikes while keeping
+// one point per listened day.
+function rollingAvgCanadianRows(rows, windowSize){
+  if(!rows || rows.length < 3) return rows;
+  const w = windowSize == null ? 7 : windowSize;
+  const half = Math.floor(w / 2);
+  return rows.map((r, i)=>{
+    let can = 0, tot = 0;
+    const lo = Math.max(0, i - half);
+    const hi = Math.min(rows.length - 1, i + half);
+    for(let j = lo; j <= hi; j++){
+      const row = rows[j];
+      if(row.total > 0 && row.pct != null){
+        can += (row.pct / 100) * row.total;
+        tot += row.total;
+      }
+    }
+    if(!tot) return r;
+    return Object.assign({}, r, { pct: Math.round(can / tot * 1000) / 10 });
   });
 }
 
@@ -1156,8 +1178,6 @@ function canadianDailyFor(scrobbles, weekKey){
   ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
 }
 
-// Every calendar day in a month / year for denser Canadian % series.
-// Callers filter to total > 0 so silent days never become chart points.
 function canadianDailyForMonth(scrobbles, monthKey){
   if(!COUNTRY_BY_ARTIST) return null;
   const [y,m] = monthKey.split('-').map(Number);
@@ -2524,11 +2544,14 @@ function renderReportCanChart(type, key, curScrobbles){
   const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   let rows, labels;
-  // Year/month/week all use daily points; only days with scrobbles are kept
-  // so empty days never imply a %. Chart.js auto-skips x labels when dense.
+  // Daily points for all report types; silent days dropped. Year also gets a
+  // 7-day volume-weighted rolling average so the long series is less spiky.
   if(type==='year'){
-    rows = smoothCanadianDailyRows(canadianDailyForYear(curScrobbles, key))
-      .filter(r => r.total > 0);
+    rows = rollingAvgCanadianRows(
+      smoothCanadianDailyRows(canadianDailyForYear(curScrobbles, key), 12)
+        .filter(r => r.total > 0),
+      7
+    );
     labels = rows.map(r=>fmtDayMonth(r.date));
   } else if(type==='month'){
     rows = smoothCanadianDailyRows(canadianDailyForMonth(curScrobbles, key))

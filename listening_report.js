@@ -2146,19 +2146,29 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const n = list.length || 1;
   const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
 
-  const artistCounts = {}, albumCounts = {}, trackCounts = {};
+  const artistCounts = {}, albumCounts = {}, trackCounts = {}, countryCounts = {};
   list.forEach(r=>{
     artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1;
     albumCounts[albumKey(r)] = (albumCounts[albumKey(r)]||0) + 1;
     const tk = trackKey(r.artist, r.track);
     trackCounts[tk] = (trackCounts[tk]||0) + 1;
+
+    // Country diversity (multi-country artists contribute to each listed country)
+    const aKey = typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : (typeof normArtist === 'function' ? normArtist(r.artist) : r.artist);
+    const raw = (COUNTRY_BY_ARTIST && (COUNTRY_BY_ARTIST[aKey] || COUNTRY_BY_ARTIST[r.artist])) || '';
+    if(raw){
+      String(raw).split(';').forEach(part=>{
+        const c = part.trim();
+        if(c) countryCounts[c] = (countryCounts[c]||0) + 1;
+      });
+    } else {
+      countryCounts['Unknown'] = (countryCounts['Unknown']||0) + 1;
+    }
   });
   const uniqueTracks = Object.keys(trackCounts).length || 1;
+  const countryTotal = Object.values(countryCounts).reduce((a,b)=>a+b, 0) || n;
 
-  // Discovery = single play-weighted signal.
-  // A scrobble counts if the track OR album OR artist was first heard in this
-  // period (union, counted once). New artists/albums still contribute without
-  // diluting track discovery via a three-way average.
+  // Discovery = union: play counts if track OR album OR artist first heard in period
   let discovery;
   if(dateBounds && GLOBAL_FIRST){
     const {from, to} = dateBounds;
@@ -2179,11 +2189,13 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     discovery = Math.min(1, uniqueTracks / n);
   }
 
+  // Variance: mean entropy of artists, albums, tracks, and countries
   const variance = (
     normalizedEntropy(artistCounts, n) +
     normalizedEntropy(albumCounts, n) +
-    normalizedEntropy(trackCounts, n)
-  ) / 3;
+    normalizedEntropy(trackCounts, n) +
+    normalizedEntropy(countryCounts, countryTotal)
+  ) / 4;
 
   const top5 = Object.values(artistCounts).sort((a,b)=>b-a).slice(0, 5);
   const concentration = Math.min(1, top5.reduce((a,b)=>a+b, 0) / n);

@@ -2141,6 +2141,23 @@ function normalizedEntropy(counts, total){
   return maxEntropy > 0 ? Math.min(1, entropy / maxEntropy) : 0;
 }
 
+// Rank-weight every artist by cumulative plays through asOfDateStr (null = all time).
+// Rank 1 → weight 1, rank 2 → 1/2, rank k → 1/k. No hard top-N cutoff: favourites
+// are global-as-of-period-end, not "most played this week/month/year".
+function artistRankWeightsAsOf(asOfDateStr){
+  const counts = {};
+  (ENRICHED||[]).forEach(r=>{
+    if(asOfDateStr && r.dateStr && r.dateStr > asOfDateStr) return;
+    counts[r.artist] = (counts[r.artist]||0) + 1;
+  });
+  const ranked = Object.keys(counts).sort((a,b)=>counts[b]-counts[a]);
+  const weights = {};
+  ranked.forEach((artist, i)=>{
+    weights[artist] = 1 / (i + 1);
+  });
+  return weights;
+}
+
 function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const list = s || [];
   const n = list.length || 1;
@@ -2153,7 +2170,6 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     const tk = trackKey(r.artist, r.track);
     trackCounts[tk] = (trackCounts[tk]||0) + 1;
 
-    // Country diversity (multi-country artists contribute to each listed country)
     const aKey = typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : (typeof normArtist === 'function' ? normArtist(r.artist) : r.artist);
     const raw = (COUNTRY_BY_ARTIST && (COUNTRY_BY_ARTIST[aKey] || COUNTRY_BY_ARTIST[r.artist])) || '';
     if(raw){
@@ -2168,7 +2184,6 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const uniqueTracks = Object.keys(trackCounts).length || 1;
   const countryTotal = Object.values(countryCounts).reduce((a,b)=>a+b, 0) || n;
 
-  // Discovery = union: play counts if track OR album OR artist first heard in period
   let discovery;
   if(dateBounds && GLOBAL_FIRST){
     const {from, to} = dateBounds;
@@ -2189,7 +2204,6 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     discovery = Math.min(1, uniqueTracks / n);
   }
 
-  // Variance: mean entropy of artists, albums, tracks, and countries
   const variance = (
     normalizedEntropy(artistCounts, n) +
     normalizedEntropy(albumCounts, n) +
@@ -2197,8 +2211,14 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     normalizedEntropy(countryCounts, countryTotal)
   ) / 4;
 
-  const top5 = Object.values(artistCounts).sort((a,b)=>b-a).slice(0, 5);
-  const concentration = Math.min(1, top5.reduce((a,b)=>a+b, 0) / n);
+  // Concentration: average rank-weight of artists played in this period, where
+  // rank is global cumulative standings as of the period end. Playing only your
+  // #1 all-time artist → ~100%; only obscure/new artists → near 0%.
+  const rankWeights = artistRankWeightsAsOf(dateBounds ? dateBounds.to : null);
+  let weightSum = 0;
+  list.forEach(r=>{ weightSum += rankWeights[r.artist] || 0; });
+  const concentration = Math.min(1, weightSum / n);
+
   const replay = Math.min(1, Math.max(0, (n - uniqueTracks) / n));
 
   return { consistency, discovery, variance, concentration, replay };

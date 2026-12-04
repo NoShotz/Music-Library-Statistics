@@ -1061,51 +1061,6 @@ function canadianBucketsFor(scrobbles, buckets, keyOf, isPast){
   });
 }
 
-
-// Shrink daily Canadian % toward the period average (strength ≈ phantom scrobbles).
-function smoothCanadianDailyRows(rows, strength){
-  if(!rows || !rows.length) return rows;
-  const k = strength == null ? 8 : strength;
-  let canSum = 0, totSum = 0;
-  rows.forEach(r=>{
-    if(r.total > 0 && r.pct != null){
-      canSum += (r.pct / 100) * r.total;
-      totSum += r.total;
-    }
-  });
-  const prior = totSum > 0 ? canSum / totSum
-    : (typeof CANADIAN_TARGET_PCT === 'number' ? CANADIAN_TARGET_PCT / 100 : 0.35);
-  return rows.map(r=>{
-    if(r.pct == null || !r.total) return Object.assign({}, r, { pct: r.total ? r.pct : null });
-    const can = (r.pct / 100) * r.total;
-    const smoothed = (can + prior * k) / (r.total + k);
-    return Object.assign({}, r, { pct: Math.round(smoothed * 1000) / 10 });
-  });
-}
-
-// Volume-weighted rolling average over neighbouring *active* days (by index in
-// the already-filtered series). Softens year-long daily spikes while keeping
-// one point per listened day.
-function rollingAvgCanadianRows(rows, windowSize){
-  if(!rows || rows.length < 3) return rows;
-  const w = windowSize == null ? 7 : windowSize;
-  const half = Math.floor(w / 2);
-  return rows.map((r, i)=>{
-    let can = 0, tot = 0;
-    const lo = Math.max(0, i - half);
-    const hi = Math.min(rows.length - 1, i + half);
-    for(let j = lo; j <= hi; j++){
-      const row = rows[j];
-      if(row.total > 0 && row.pct != null){
-        can += (row.pct / 100) * row.total;
-        tot += row.total;
-      }
-    }
-    if(!tot) return r;
-    return Object.assign({}, r, { pct: Math.round(can / tot * 1000) / 10 });
-  });
-}
-
 // The most recent calendar day the dataset actually covers -- the boundary
 // that tells a data-less bucket "hasn't happened yet" (still genuinely
 // unknown, left as a gap in the chart) apart from one that already happened
@@ -1193,23 +1148,24 @@ function canadianDailyForMonth(scrobbles, monthKey){
   ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
 }
 
-function canadianDailyForYear(scrobbles, year){
+function canadianWeeklyForYear(scrobbles, year){
   if(!COUNTRY_BY_ARTIST) return null;
   const y = Number(year);
-  const days = [];
-  for(let m = 1; m <= 12; m++){
-    const dim = daysInMonth(y, m);
-    const prefix = y + '-' + String(m).padStart(2,'0');
-    for(let d = 1; d <= dim; d++){
-      days.push(prefix + '-' + String(d).padStart(2,'0'));
-    }
+  const firstWeek = mondayOf(y + '-01-01');
+  const lastWeek = mondayOf(y + '-12-31');
+  const weeks = [];
+  let wd = new Date(firstWeek + 'T00:00:00Z');
+  const lastWd = new Date(lastWeek + 'T00:00:00Z');
+  while(wd <= lastWd){
+    weeks.push(ymd(wd));
+    wd = new Date(wd.getTime() + 7*86400000);
   }
   const cutoff = lastKnownDateStr();
   return canadianBucketsFor(
-    scrobbles, days,
-    r => r.dateStr,
-    d => cutoff!=null && d <= cutoff
-  ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
+    scrobbles, weeks,
+    r => r.weekStart,
+    w => cutoff != null && w <= cutoff
+  ).map(row=>({ weekStart: row.key, pct: row.pct, total: row.total }));
 }
 
 function countryRowsFor(scrobbles){
@@ -2434,7 +2390,7 @@ function buildCanadianLineChart(canvasId, labels, pcts, tooltipLabelFn){
       ]},
     options:{ responsive:true, maintainAspectRatio:false,
       plugins:{ legend:{display:false}, tooltip:{ callbacks:{ label: tooltipLabelFn } } },
-      scales:{ x:{ grid:{display:false}, ticks:{ autoSkip:true, maxTicksLimit:12, maxRotation:0 } }, y:{ grid:{color:cssColor('--color-chart-grid')}, ticks:{ callback: v=>v+'%' }, suggestedMax:40 } }
+      scales:{ x:{ grid:{display:false} }, y:{ grid:{color:cssColor('--color-chart-grid')}, ticks:{ callback: v=>v+'%' }, suggestedMax:40 } }
     }
   });
 }
@@ -2544,22 +2500,15 @@ function renderReportCanChart(type, key, curScrobbles){
   const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   let rows, labels;
-  // Daily points for all report types; silent days dropped. Year also gets a
-  // 7-day volume-weighted rolling average so the long series is less spiky.
+  // Year → weekly (stable %), month/week → daily (enough points; silent days omitted)
   if(type==='year'){
-    rows = rollingAvgCanadianRows(
-      smoothCanadianDailyRows(canadianDailyForYear(curScrobbles, key), 12)
-        .filter(r => r.total > 0),
-      7
-    );
-    labels = rows.map(r=>fmtDayMonth(r.date));
+    rows = (canadianWeeklyForYear(curScrobbles, key) || []).filter(r => r.total > 0);
+    labels = rows.map(r=>fmtDayMonth(r.weekStart));
   } else if(type==='month'){
-    rows = smoothCanadianDailyRows(canadianDailyForMonth(curScrobbles, key))
-      .filter(r => r.total > 0);
+    rows = (canadianDailyForMonth(curScrobbles, key) || []).filter(r => r.total > 0);
     labels = rows.map(r=>fmtDayMonth(r.date));
   } else {
-    rows = smoothCanadianDailyRows(canadianDailyFor(curScrobbles, key))
-      .filter(r => r.total > 0);
+    rows = (canadianDailyFor(curScrobbles, key) || []).filter(r => r.total > 0);
     labels = rows.map(r=>{
       const d = new Date(r.date + 'T00:00:00Z');
       return dayNames[(d.getUTCDay() + 6) % 7];

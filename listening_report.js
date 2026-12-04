@@ -1075,11 +1075,11 @@ function canadianYearlyFor(scrobbles){
   if(!COUNTRY_BY_ARTIST) return null;
   const years = Array.from(new Set(scrobbles.map(r=>r.year))).sort((a,b)=>a-b);
   return canadianBucketsFor(scrobbles, years, r=>r.year, ()=>true)
-    .map(row=>({ year: row.key, pct: row.pct }));
+    .map(row=>({ year: row.key, pct: row.pct, total: row.total }))
+    .filter(row => row.total > 0);
 }
 
-// Canadian-content % by calendar quarter for the Overview trend chart.
-// Finer than yearly without the noise of daily/weekly over a multi-year span.
+// Overview: one point per calendar quarter (only quarters with scrobbles).
 function canadianQuarterlyFor(scrobbles){
   if(!COUNTRY_BY_ARTIST) return null;
   const quarterKey = r=>{
@@ -1154,7 +1154,45 @@ function canadianDailyFor(scrobbles, weekKey){
     scrobbles, days,
     r => r.dateStr,
     d => cutoff!=null && d <= cutoff
-  ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
+  ).map(row=>({ date: row.key, pct: row.pct, total: row.total }))
+   .filter(row => row.total > 0);
+}
+
+function canadianDailyForMonth(scrobbles, monthKey){
+  if(!COUNTRY_BY_ARTIST) return null;
+  const [y,m] = monthKey.split('-').map(Number);
+  const dim = daysInMonth(y, m);
+  const days = Array.from({length:dim}, (_,i)=>
+    monthKey + '-' + String(i+1).padStart(2,'0')
+  );
+  const cutoff = lastKnownDateStr();
+  return canadianBucketsFor(
+    scrobbles, days,
+    r => r.dateStr,
+    d => cutoff!=null && d <= cutoff
+  ).map(row=>({ date: row.key, pct: row.pct, total: row.total }))
+   .filter(row => row.total > 0);
+}
+
+function canadianWeeklyForYear(scrobbles, year){
+  if(!COUNTRY_BY_ARTIST) return null;
+  const y = Number(year);
+  const firstWeek = mondayOf(y + '-01-01');
+  const lastWeek = mondayOf(y + '-12-31');
+  const weeks = [];
+  let wd = new Date(firstWeek + 'T00:00:00Z');
+  const lastWd = new Date(lastWeek + 'T00:00:00Z');
+  while(wd <= lastWd){
+    weeks.push(ymd(wd));
+    wd = new Date(wd.getTime() + 7*86400000);
+  }
+  const cutoff = lastKnownDateStr();
+  return canadianBucketsFor(
+    scrobbles, weeks,
+    r => r.weekStart,
+    w => cutoff != null && w <= cutoff
+  ).map(row=>({ weekStart: row.key, pct: row.pct, total: row.total }))
+   .filter(row => row.total > 0);
 }
 
 function countryRowsFor(scrobbles){
@@ -1929,8 +1967,7 @@ function paintOverview(DATA){
     {label:'Scrobbles on busiest day', value:fmtNum(DATA.busiest_day.count)}
   ] : null);
 
-  // Canadian content, quarter by quarter (Overview). Axis labels lean on the
-  // year for Q1 and "Qn" for the rest so ticks stay readable; tooltip has the full quarter.
+  // Canadian content by quarter (Overview). Empty quarters already omitted.
   if(DATA.can && DATA.can.quarterlyCanadian && DATA.can.quarterlyCanadian.length){
     document.getElementById('canChartCard').style.display = 'block';
     const qRows = DATA.can.quarterlyCanadian;
@@ -2497,18 +2534,22 @@ function renderReportCanChart(type, key, curScrobbles){
   const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   let rows, labels;
+  // All series omit buckets with no scrobbles (no defined %).
   if(type==='year'){
-    rows = canadianMonthlyFor(curScrobbles, Number(key));
-    labels = rows.map(r=>monthNames[r.month-1]);
-  } else if(type==='month'){
-    rows = canadianWeeklyFor(curScrobbles, key);
+    rows = canadianWeeklyForYear(curScrobbles, key) || [];
     labels = rows.map(r=>fmtDayMonth(r.weekStart));
+  } else if(type==='month'){
+    rows = canadianDailyForMonth(curScrobbles, key) || [];
+    labels = rows.map(r=>fmtDayMonth(r.date));
   } else {
-    rows = canadianDailyFor(curScrobbles, key);
-    labels = dayNames;
+    rows = canadianDailyFor(curScrobbles, key) || [];
+    labels = rows.map(r=>{
+      const d = new Date(r.date + 'T00:00:00Z');
+      return dayNames[(d.getUTCDay() + 6) % 7];
+    });
   }
 
-  if(!rows || !rows.some(r=>r.total>0)){ card.style.display = 'none'; return; }
+  if(!rows || !rows.length){ card.style.display = 'none'; return; }
   card.style.display = '';
 
   CHART_REFS.reportCan = buildCanadianLineChart('reportCanChart', labels, rows.map(r=>r.pct), c => {

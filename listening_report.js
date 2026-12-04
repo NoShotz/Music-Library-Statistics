@@ -1063,7 +1063,7 @@ function canadianBucketsFor(scrobbles, buckets, keyOf, isPast){
 
 
 // Shrink daily Canadian % toward the period average so thin days don't
-// swing wildly. Only meaningful on days that had scrobbles (total > 0).
+// swing wildly. Apply only to rows that still have scrobbles.
 function smoothCanadianDailyRows(rows, strength){
   if(!rows || !rows.length) return rows;
   const k = strength == null ? 8 : strength;
@@ -1156,8 +1156,8 @@ function canadianDailyFor(scrobbles, weekKey){
   ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
 }
 
-// Daily % Canadian for a calendar month. Callers typically drop total===0
-// days so the line only has points where a % is defined.
+// Every calendar day in a month / year for denser Canadian % series.
+// Callers filter to total > 0 so silent days never become chart points.
 function canadianDailyForMonth(scrobbles, monthKey){
   if(!COUNTRY_BY_ARTIST) return null;
   const [y,m] = monthKey.split('-').map(Number);
@@ -1165,6 +1165,25 @@ function canadianDailyForMonth(scrobbles, monthKey){
   const days = Array.from({length:dim}, (_,i)=>
     monthKey + '-' + String(i+1).padStart(2,'0')
   );
+  const cutoff = lastKnownDateStr();
+  return canadianBucketsFor(
+    scrobbles, days,
+    r => r.dateStr,
+    d => cutoff!=null && d <= cutoff
+  ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
+}
+
+function canadianDailyForYear(scrobbles, year){
+  if(!COUNTRY_BY_ARTIST) return null;
+  const y = Number(year);
+  const days = [];
+  for(let m = 1; m <= 12; m++){
+    const dim = daysInMonth(y, m);
+    const prefix = y + '-' + String(m).padStart(2,'0');
+    for(let d = 1; d <= dim; d++){
+      days.push(prefix + '-' + String(d).padStart(2,'0'));
+    }
+  }
   const cutoff = lastKnownDateStr();
   return canadianBucketsFor(
     scrobbles, days,
@@ -2395,7 +2414,7 @@ function buildCanadianLineChart(canvasId, labels, pcts, tooltipLabelFn){
       ]},
     options:{ responsive:true, maintainAspectRatio:false,
       plugins:{ legend:{display:false}, tooltip:{ callbacks:{ label: tooltipLabelFn } } },
-      scales:{ x:{ grid:{display:false} }, y:{ grid:{color:cssColor('--color-chart-grid')}, ticks:{ callback: v=>v+'%' }, suggestedMax:40 } }
+      scales:{ x:{ grid:{display:false}, ticks:{ autoSkip:true, maxTicksLimit:12, maxRotation:0 } }, y:{ grid:{color:cssColor('--color-chart-grid')}, ticks:{ callback: v=>v+'%' }, suggestedMax:40 } }
     }
   });
 }
@@ -2505,12 +2524,13 @@ function renderReportCanChart(type, key, curScrobbles){
   const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   let rows, labels;
+  // Year/month/week all use daily points; only days with scrobbles are kept
+  // so empty days never imply a %. Chart.js auto-skips x labels when dense.
   if(type==='year'){
-    rows = canadianMonthlyFor(curScrobbles, Number(key));
-    // Keep month slots even if empty so the year axis stays Jan–Dec
-    labels = rows.map(r=>monthNames[r.month-1]);
+    rows = smoothCanadianDailyRows(canadianDailyForYear(curScrobbles, key))
+      .filter(r => r.total > 0);
+    labels = rows.map(r=>fmtDayMonth(r.date));
   } else if(type==='month'){
-    // Only days that had scrobbles — no % exists on silent days
     rows = smoothCanadianDailyRows(canadianDailyForMonth(curScrobbles, key))
       .filter(r => r.total > 0);
     labels = rows.map(r=>fmtDayMonth(r.date));
@@ -2519,7 +2539,7 @@ function renderReportCanChart(type, key, curScrobbles){
       .filter(r => r.total > 0);
     labels = rows.map(r=>{
       const d = new Date(r.date + 'T00:00:00Z');
-      return dayNames[(d.getUTCDay() + 6) % 7]; // Mon-first dayNames
+      return dayNames[(d.getUTCDay() + 6) % 7];
     });
   }
 

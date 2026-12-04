@@ -2140,7 +2140,6 @@ function periodDateBounds(type, key){
 }
 
 // Library as of a date: first scrobbled on or before asOfDateStr (YYYY-MM-DD).
-// Multi-artist albums are a single key in firstAlbum. null → all-time library.
 function knownCatalogCounts(asOfDateStr){
   const empty = { tracks: 0, albums: 0, artists: 0 };
   if(!GLOBAL_FIRST) return empty;
@@ -2195,32 +2194,32 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const uniqueAlbums = Object.keys(albumCounts).length || 1;
   const uniqueTracks = Object.keys(trackCounts).length || 1;
 
+  // Discovery rate = share of *plays* of entities first heard in this period
+  // (artists, albums, tracks averaged). Play-weighted so heavy listening to
+  // a few new finds registers higher than counting unique entities alone.
   let discovery;
   if(dateBounds && GLOBAL_FIRST){
     const {from, to} = dateBounds;
     const inBounds = (dateStr) => dateStr &&
       (!from || dateStr >= from) && (!to || dateStr <= to);
 
-    let newArtists = 0, newAlbums = 0, newTracks = 0;
-    Object.keys(artistCounts).forEach(a=>{
-      const first = GLOBAL_FIRST.firstArtist[a];
-      if(first && inBounds(first.dateStr)) newArtists++;
-    });
-    Object.keys(albumCounts).forEach(k=>{
-      const first = GLOBAL_FIRST.firstAlbum[k];
-      if(first && inBounds(first.dateStr)) newAlbums++;
-    });
-    Object.keys(trackCounts).forEach(k=>{
-      const first = GLOBAL_FIRST.firstTrack[k];
-      if(first && inBounds(first.dateStr)) newTracks++;
+    let newArtistPlays = 0, newAlbumPlays = 0, newTrackPlays = 0;
+    list.forEach(r=>{
+      const aFirst = GLOBAL_FIRST.firstArtist[r.artist];
+      if(aFirst && inBounds(aFirst.dateStr)) newArtistPlays++;
+      const alFirst = GLOBAL_FIRST.firstAlbum[albumKey(r)];
+      if(alFirst && inBounds(alFirst.dateStr)) newAlbumPlays++;
+      const tFirst = GLOBAL_FIRST.firstTrack[trackKey(r.artist, r.track)];
+      if(tFirst && inBounds(tFirst.dateStr)) newTrackPlays++;
     });
 
     discovery = Math.min(1, (
-      (newArtists / uniqueArtists) +
-      (newAlbums / uniqueAlbums) +
-      (newTracks / uniqueTracks)
+      (newArtistPlays / n) +
+      (newAlbumPlays / n) +
+      (newTrackPlays / n)
     ) / 3);
   } else {
+    // All-time: no "new in period" window — entity richness vs volume
     discovery = Math.min(1, (
       (uniqueArtists / n) +
       (uniqueAlbums / n) +
@@ -2341,7 +2340,6 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
 
   const statsEl = document.getElementById(statsId);
   if(statsEl){
-    // Side panel: % only. Counts live in the hover tooltip.
     const row = (dot, title, user, knownN, prevUser, prevKnownN) => {
       const p = coveragePct(user, knownN);
       const prevP = hasPrev ? coveragePct(prevUser, prevKnownN) : null;

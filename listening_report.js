@@ -1949,6 +1949,7 @@ function paintOverview(DATA){
       const [y, qn] = k.split('-Q').map(Number);
       if(qn === 1 && (y - firstYear) % yearStep === 0) tickValues.push(i);
     });
+    const ovBounds = canadianXBounds(qRows.map(d=>d.x));
     buildCanadianLineChart('canChart', null,
       qRows.map(d=>d.pct),
       c => {
@@ -1957,8 +1958,8 @@ function paintOverview(DATA){
       },
       {
         xs: qRows.map(d=>d.x),
-        xMin: 0, xMax: Math.max(qBuckets.length-1, 1),
-        xTickValues: tickValues,
+        xMin: ovBounds.xMin, xMax: ovBounds.xMax,
+        xTickValues: tickValues.filter(v => v >= ovBounds.xMin && v <= ovBounds.xMax),
         xLabelFn: i => qBuckets[i] ? qBuckets[i].split('-Q')[0] : '',
         titleFn: items => { const row = qRows[items[0].dataIndex]; return `${row.year} Q${row.quarter}`; }
       });
@@ -2392,6 +2393,14 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
 // the data point itself. The default ('average') also counts the dashed target
 // line's element at the same x, which pulls the tooltip to a spot between the
 // line and the target instead of on the point.
+// x-axis bounds for a real-spacing Canadian chart: the first and last point
+// that actually has data, so the line starts and ends at the plot edges with
+// no empty margin. (A lone point gets a small pad so the axis has a span.)
+function canadianXBounds(xs){
+  const lo = xs[0], hi = xs[xs.length-1];
+  return lo === hi ? { xMin: lo - 0.5, xMax: hi + 0.5 } : { xMin: lo, xMax: hi };
+}
+
 if(typeof Chart !== 'undefined' && Chart.Tooltip && Chart.Tooltip.positioners){
   Chart.Tooltip.positioners.canadianPoint = function(items){
     const hit = items.find(i => i.datasetIndex === 0) || items[0];
@@ -2585,7 +2594,7 @@ function renderReportCanChart(type, key, curScrobbles){
     return `${row.pct}% Canadian (${fmtNum(row.can)} of ${fmtNum(row.total)} scrobbles, ${note})`;
   }, {
     xs: rows.map(r=>r.x),
-    xMin: 0, xMax: Math.max(buckets.length-1, 1),
+    xMin: canadianXBounds(rows.map(r=>r.x)).xMin, xMax: canadianXBounds(rows.map(r=>r.x)).xMax,
     xLabelFn: bucketLabel,
     titleFn: items => {
       const row = rows[items[0].dataIndex];

@@ -1930,27 +1930,11 @@ function paintOverview(DATA){
     renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
   }
 
-  // Library coverage + fingerprint (Overview, all-time — no prior comparison)
   {
-    const curCounts = {
-      tracks: DATA.unique_tracks,
-      albums: DATA.unique_albums,
-      artists: DATA.unique_artists
-    };
-    const known = knownCatalogCounts(null);
-    renderMusicRatioChart(
-      'musicRatioChart', 'musicRatioStats', 'musicRatio',
-      curCounts, known, null, null, null
-    );
-    const fp = computeListeningFingerprint(
-      ENRICHED,
-      DATA.span_days || 1,
-      DATA.active_days || 0,
-      null
-    );
-    renderListeningFingerprintChart(
-      'listeningFingerprintChart', 'listeningFingerprint', fp, null, null
-    );
+    const curCounts = { tracks: DATA.unique_tracks, albums: DATA.unique_albums, artists: DATA.unique_artists };
+    renderMusicRatioChart('musicRatioChart', 'musicRatioStats', 'musicRatio', curCounts, knownCatalogCounts(null), null, null, null);
+    const fp = computeListeningFingerprint(ENRICHED, DATA.span_days || 1, DATA.active_days || 0, null);
+    renderListeningFingerprintChart('listeningFingerprintChart', 'listeningFingerprint', fp, null, null);
   }
 
   renderRankedList('artistList', DATA.top_artists, d=>d.artist, d=>'', 'artist', null, null, DATA.unique_artists);
@@ -2090,7 +2074,6 @@ function destroyChart(key){
   if(CHART_REFS[key]){ CHART_REFS[key].destroy(); CHART_REFS[key]=null; }
 }
 
-// Unique artist / album / track counts for a scrobble slice.
 function uniqueEntityCounts(scrobbles){
   const artists = new Set(), albums = new Set(), tracks = new Set();
   (scrobbles||[]).forEach(r=>{
@@ -2118,43 +2101,29 @@ function periodLabelShort(type, key){
 
 function periodDateBounds(type, key){
   if(!key) return null;
-  if(type==='year'){
-    return { from: key+'-01-01', to: key+'-12-31' };
-  }
+  if(type==='year') return { from: key+'-01-01', to: key+'-12-31' };
   if(type==='month'){
     const [y,m] = key.split('-').map(Number);
     const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    return {
-      from: key+'-01',
-      to: key+'-'+String(last).padStart(2,'0')
-    };
+    return { from: key+'-01', to: key+'-'+String(last).padStart(2,'0') };
   }
   if(type==='week'){
-    const start = key;
     const endMs = Date.parse(key+'T00:00:00Z') + 6*86400000;
     const end = new Date(endMs);
     const to = end.getUTCFullYear()+'-'+String(end.getUTCMonth()+1).padStart(2,'0')+'-'+String(end.getUTCDate()).padStart(2,'0');
-    return { from: start, to };
+    return { from: key, to };
   }
   return null;
 }
 
-// Library as of a date: first scrobbled on or before asOfDateStr (YYYY-MM-DD).
 function knownCatalogCounts(asOfDateStr){
   const empty = { tracks: 0, albums: 0, artists: 0 };
   if(!GLOBAL_FIRST) return empty;
   const ok = (dateStr) => !asOfDateStr || (dateStr && dateStr <= asOfDateStr);
-
   let artists = 0, albums = 0, tracks = 0;
-  Object.values(GLOBAL_FIRST.firstArtist||{}).forEach(r=>{
-    if(ok(r.dateStr)) artists++;
-  });
-  Object.values(GLOBAL_FIRST.firstAlbum||{}).forEach(r=>{
-    if(ok(r.dateStr)) albums++;
-  });
-  Object.values(GLOBAL_FIRST.firstTrack||{}).forEach(r=>{
-    if(ok(r.dateStr)) tracks++;
-  });
+  Object.values(GLOBAL_FIRST.firstArtist||{}).forEach(r=>{ if(ok(r.dateStr)) artists++; });
+  Object.values(GLOBAL_FIRST.firstAlbum||{}).forEach(r=>{ if(ok(r.dateStr)) albums++; });
+  Object.values(GLOBAL_FIRST.firstTrack||{}).forEach(r=>{ if(ok(r.dateStr)) tracks++; });
   return { tracks, albums, artists };
 }
 
@@ -2167,10 +2136,7 @@ function normalizedEntropy(counts, total){
   const keys = Object.keys(counts);
   if(keys.length < 2 || !total) return 0;
   let entropy = 0;
-  keys.forEach(k=>{
-    const p = counts[k] / total;
-    entropy -= p * Math.log(p);
-  });
+  keys.forEach(k=>{ const p = counts[k] / total; entropy -= p * Math.log(p); });
   const maxEntropy = Math.log(keys.length);
   return maxEntropy > 0 ? Math.min(1, entropy / maxEntropy) : 0;
 }
@@ -2178,53 +2144,39 @@ function normalizedEntropy(counts, total){
 function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const list = s || [];
   const n = list.length || 1;
-
   const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
 
-  const artistCounts = {};
-  const albumCounts = {};
-  const trackCounts = {};
+  const artistCounts = {}, albumCounts = {}, trackCounts = {};
   list.forEach(r=>{
     artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1;
     albumCounts[albumKey(r)] = (albumCounts[albumKey(r)]||0) + 1;
     const tk = trackKey(r.artist, r.track);
     trackCounts[tk] = (trackCounts[tk]||0) + 1;
   });
-  const uniqueArtists = Object.keys(artistCounts).length || 1;
-  const uniqueAlbums = Object.keys(albumCounts).length || 1;
   const uniqueTracks = Object.keys(trackCounts).length || 1;
 
-  // Discovery rate = share of *plays* of entities first heard in this period
-  // (artists, albums, tracks averaged). Play-weighted so heavy listening to
-  // a few new finds registers higher than counting unique entities alone.
+  // Discovery = single play-weighted signal.
+  // A scrobble counts if the track OR album OR artist was first heard in this
+  // period (union, counted once). New artists/albums still contribute without
+  // diluting track discovery via a three-way average.
   let discovery;
   if(dateBounds && GLOBAL_FIRST){
     const {from, to} = dateBounds;
-    const inBounds = (dateStr) => dateStr &&
-      (!from || dateStr >= from) && (!to || dateStr <= to);
-
-    let newArtistPlays = 0, newAlbumPlays = 0, newTrackPlays = 0;
+    const inBounds = (dateStr) => dateStr && (!from || dateStr >= from) && (!to || dateStr <= to);
+    let discoveryPlays = 0;
     list.forEach(r=>{
-      const aFirst = GLOBAL_FIRST.firstArtist[r.artist];
-      if(aFirst && inBounds(aFirst.dateStr)) newArtistPlays++;
-      const alFirst = GLOBAL_FIRST.firstAlbum[albumKey(r)];
-      if(alFirst && inBounds(alFirst.dateStr)) newAlbumPlays++;
       const tFirst = GLOBAL_FIRST.firstTrack[trackKey(r.artist, r.track)];
-      if(tFirst && inBounds(tFirst.dateStr)) newTrackPlays++;
+      const alFirst = GLOBAL_FIRST.firstAlbum[albumKey(r)];
+      const aFirst = GLOBAL_FIRST.firstArtist[r.artist];
+      if((tFirst && inBounds(tFirst.dateStr)) ||
+         (alFirst && inBounds(alFirst.dateStr)) ||
+         (aFirst && inBounds(aFirst.dateStr))){
+        discoveryPlays++;
+      }
     });
-
-    discovery = Math.min(1, (
-      (newArtistPlays / n) +
-      (newAlbumPlays / n) +
-      (newTrackPlays / n)
-    ) / 3);
+    discovery = Math.min(1, discoveryPlays / n);
   } else {
-    // All-time: no "new in period" window — entity richness vs volume
-    discovery = Math.min(1, (
-      (uniqueArtists / n) +
-      (uniqueAlbums / n) +
-      (uniqueTracks / n)
-    ) / 3);
+    discovery = Math.min(1, uniqueTracks / n);
   }
 
   const variance = (
@@ -2241,103 +2193,57 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
 }
 
 function fingerprintToRadar(fp){
-  return [
-    fp.consistency, fp.discovery, fp.variance, fp.concentration, fp.replay
-  ].map(v => Math.round(v * 1000) / 10);
+  return [fp.consistency, fp.discovery, fp.variance, fp.concentration, fp.replay]
+    .map(v => Math.round(v * 1000) / 10);
 }
 
-// Library coverage: played / library known by period end.
-// Side stats: coverage % primary; vs. prior coverage % secondary.
-// Counts (N of M) only appear in the hover tooltip.
 function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevKnown, prevLabel){
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
-
   const tracksColor = cssColor('--color-discovery-tracks');
   const albumsColor = cssColor('--color-discovery-albums');
   const artistsColor = cssColor('--color-discovery-artists');
   const emptyColor = cssColor('--color-listening-clock-empty');
-
   const hasPrev = !!(prevCounts && (prevCounts.tracks || prevCounts.albums || prevCounts.artists));
   const cat = known || { tracks: 0, albums: 0, artists: 0 };
   const prevCat = prevKnown || { tracks: 0, albums: 0, artists: 0 };
-
   const ring = (played, knownN) => {
     if(!knownN || knownN <= 0) return [Math.max(played, 1), 0.0001];
     const filled = Math.min(1, played / knownN);
     const rest = Math.max(0, 1 - filled);
     return rest < 1e-6 ? [1, 0] : [filled, rest];
   };
-
   CHART_REFS[chartKey] = new Chart(canvas, {
     type: 'doughnut',
-    data: {
-      datasets: [
-        {
-          label: 'Tracks',
-          data: ring(curCounts.tracks, cat.tracks),
-          backgroundColor: [tracksColor, emptyColor],
-          borderWidth: 0,
-          weight: 1.15
-        },
-        {
-          label: 'Albums',
-          data: ring(curCounts.albums, cat.albums),
-          backgroundColor: [albumsColor, emptyColor],
-          borderWidth: 0,
-          weight: 1.0
-        },
-        {
-          label: 'Artists',
-          data: ring(curCounts.artists, cat.artists),
-          backgroundColor: [artistsColor, emptyColor],
-          borderWidth: 0,
-          weight: 0.85
-        }
-      ]
-    },
+    data: { datasets: [
+      { label: 'Tracks', data: ring(curCounts.tracks, cat.tracks), backgroundColor: [tracksColor, emptyColor], borderWidth: 0, weight: 1.15 },
+      { label: 'Albums', data: ring(curCounts.albums, cat.albums), backgroundColor: [albumsColor, emptyColor], borderWidth: 0, weight: 1.0 },
+      { label: 'Artists', data: ring(curCounts.artists, cat.artists), backgroundColor: [artistsColor, emptyColor], borderWidth: 0, weight: 0.85 }
+    ]},
     options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      cutout: '42%',
-      rotation: -90 * Math.PI / 180,
+      responsive: true, maintainAspectRatio: false, cutout: '42%', rotation: -90 * Math.PI / 180,
       plugins: {
         legend: { display: false },
-        tooltip: {
-          callbacks: {
-            title: items => items[0] ? items[0].dataset.label : '',
-            label: ctx => {
-              if(ctx.dataIndex !== 0) return '';
-              const label = ctx.dataset.label;
-              const user = label === 'Tracks' ? curCounts.tracks
-                         : label === 'Albums' ? curCounts.albums
-                         : curCounts.artists;
-              const knownN = label === 'Tracks' ? cat.tracks
-                           : label === 'Albums' ? cat.albums
-                           : cat.artists;
-              const prevUser = label === 'Tracks' ? (prevCounts && prevCounts.tracks) || 0
-                             : label === 'Albums' ? (prevCounts && prevCounts.albums) || 0
-                             : (prevCounts && prevCounts.artists) || 0;
-              const prevKnownN = label === 'Tracks' ? prevCat.tracks
-                               : label === 'Albums' ? prevCat.albums
-                               : prevCat.artists;
-              const p = coveragePct(user, knownN);
-              const prevP = hasPrev ? coveragePct(prevUser, prevKnownN) : null;
-              let line = p != null
-                ? (p + '% of library · ' + fmtNum(user) + ' of ' + fmtNum(knownN))
-                : fmtNum(user);
-              if(hasPrev && prevP != null){
-                line += '  ·  vs. ' + prevP + '%' + (prevLabel ? ' ('+prevLabel+')' : '');
-              }
-              return line;
-            }
+        tooltip: { callbacks: {
+          title: items => items[0] ? items[0].dataset.label : '',
+          label: ctx => {
+            if(ctx.dataIndex !== 0) return '';
+            const label = ctx.dataset.label;
+            const user = label === 'Tracks' ? curCounts.tracks : label === 'Albums' ? curCounts.albums : curCounts.artists;
+            const knownN = label === 'Tracks' ? cat.tracks : label === 'Albums' ? cat.albums : cat.artists;
+            const prevUser = label === 'Tracks' ? (prevCounts && prevCounts.tracks) || 0 : label === 'Albums' ? (prevCounts && prevCounts.albums) || 0 : (prevCounts && prevCounts.artists) || 0;
+            const prevKnownN = label === 'Tracks' ? prevCat.tracks : label === 'Albums' ? prevCat.albums : prevCat.artists;
+            const p = coveragePct(user, knownN);
+            const prevP = hasPrev ? coveragePct(prevUser, prevKnownN) : null;
+            let line = p != null ? (p + '% of library · ' + fmtNum(user) + ' of ' + fmtNum(knownN)) : fmtNum(user);
+            if(hasPrev && prevP != null) line += '  ·  vs. ' + prevP + '%' + (prevLabel ? ' ('+prevLabel+')' : '');
+            return line;
           }
-        }
+        }}
       }
     }
   });
-
   const statsEl = document.getElementById(statsId);
   if(statsEl){
     const row = (dot, title, user, knownN, prevUser, prevKnownN) => {
@@ -2345,24 +2251,14 @@ function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, pr
       const prevP = hasPrev ? coveragePct(prevUser, prevKnownN) : null;
       const primary = p != null ? (p + '%') : fmtNum(user);
       let secondary = '';
-      if(hasPrev && prevP != null){
-        secondary = 'vs. ' + prevP + '%' + (prevLabel ? ' ('+prevLabel+')' : '');
-      } else if(!hasPrev){
-        secondary = 'of library';
-      }
-      return '<div>' +
-        '<div class="cs-label"><span class="cs-dot" style="background:'+dot+'"></span>'+title+'</div>' +
-        '<div class="cs-value">'+primary+'</div>' +
-        (secondary ? '<div class="cs-sub">'+secondary+'</div>' : '') +
-      '</div>';
+      if(hasPrev && prevP != null) secondary = 'vs. ' + prevP + '%' + (prevLabel ? ' ('+prevLabel+')' : '');
+      else if(!hasPrev) secondary = 'of library';
+      return '<div><div class="cs-label"><span class="cs-dot" style="background:'+dot+'"></span>'+title+'</div><div class="cs-value">'+primary+'</div>'+(secondary?'<div class="cs-sub">'+secondary+'</div>':'')+'</div>';
     };
     statsEl.innerHTML =
-      row(tracksColor, 'Tracks', curCounts.tracks, cat.tracks,
-          hasPrev ? prevCounts.tracks : 0, prevCat.tracks) +
-      row(albumsColor, 'Albums', curCounts.albums, cat.albums,
-          hasPrev ? prevCounts.albums : 0, prevCat.albums) +
-      row(artistsColor, 'Artists', curCounts.artists, cat.artists,
-          hasPrev ? prevCounts.artists : 0, prevCat.artists);
+      row(tracksColor, 'Tracks', curCounts.tracks, cat.tracks, hasPrev ? prevCounts.tracks : 0, prevCat.tracks) +
+      row(albumsColor, 'Albums', curCounts.albums, cat.albums, hasPrev ? prevCounts.albums : 0, prevCat.albums) +
+      row(artistsColor, 'Artists', curCounts.artists, cat.artists, hasPrev ? prevCounts.artists : 0, prevCat.artists);
   }
 }
 
@@ -2370,86 +2266,41 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
-
   const labels = ['Consistency', 'Discovery rate', 'Variance', 'Concentration', 'Replay rate'];
   const you = fingerprintToRadar(curFp);
   const youColor = cssColor('--color-accent');
   const prevColor = cssColor('--color-text-faint');
   const gridColor = cssColor('--color-chart-grid');
-
-  const datasets = [
-    {
-      label: prevFp ? 'This period' : 'All time',
-      data: you,
-      borderColor: youColor,
-      backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
-      pointBackgroundColor: youColor,
-      pointBorderColor: youColor,
-      pointRadius: 3,
-      borderWidth: 2
-    }
-  ];
+  const datasets = [{
+    label: prevFp ? 'This period' : 'All time', data: you,
+    borderColor: youColor, backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
+    pointBackgroundColor: youColor, pointBorderColor: youColor, pointRadius: 3, borderWidth: 2
+  }];
   if(prevFp){
     datasets.push({
-      label: prevLabel ? 'Previous ('+prevLabel+')' : 'Previous period',
-      data: fingerprintToRadar(prevFp),
-      borderColor: prevColor,
-      backgroundColor: 'rgba(164,147,127,0.12)',
-      pointBackgroundColor: prevColor,
-      pointBorderColor: prevColor,
-      pointRadius: 3,
-      borderWidth: 1.5,
-      borderDash: [4, 3]
+      label: prevLabel ? 'Previous ('+prevLabel+')' : 'Previous period', data: fingerprintToRadar(prevFp),
+      borderColor: prevColor, backgroundColor: 'rgba(164,147,127,0.12)',
+      pointBackgroundColor: prevColor, pointBorderColor: prevColor, pointRadius: 3, borderWidth: 1.5, borderDash: [4, 3]
     });
   }
-
   CHART_REFS[chartKey] = new Chart(canvas, {
-    type: 'radar',
-    data: { labels, datasets },
+    type: 'radar', data: { labels, datasets },
     options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: {
-        r: {
-          min: 0,
-          max: 100,
-          ticks: {
-            stepSize: 25,
-            callback: v => v + '%',
-            showLabelBackdrop: false,
-            color: cssColor('--color-text-faint'),
-            font: { size: 10 }
-          },
-          grid: { color: gridColor },
-          angleLines: { color: gridColor },
-          pointLabels: {
-            color: cssColor('--color-text-muted'),
-            font: { size: 11, family: "'Work Sans', sans-serif" }
-          }
-        }
-      },
+      responsive: true, maintainAspectRatio: false,
+      scales: { r: {
+        min: 0, max: 100,
+        ticks: { stepSize: 25, callback: v => v + '%', showLabelBackdrop: false, color: cssColor('--color-text-faint'), font: { size: 10 } },
+        grid: { color: gridColor }, angleLines: { color: gridColor },
+        pointLabels: { color: cssColor('--color-text-muted'), font: { size: 11, family: "'Work Sans', sans-serif" } }
+      }},
       plugins: {
-        legend: {
-          display: !!prevFp,
-          position: 'top',
-          align: 'end',
-          labels: {
-            boxWidth: 12,
-            boxHeight: 12,
-            usePointStyle: false,
-            color: cssColor('--color-text-muted'),
-            font: { size: 11 }
-          }
-        },
-        tooltip: {
-          callbacks: {
-            label: ctx => ctx.dataset.label + ': ' + ctx.parsed.r + '%'
-          }
-        }
+        legend: { display: !!prevFp, position: 'top', align: 'end', labels: { boxWidth: 12, boxHeight: 12, usePointStyle: false, color: cssColor('--color-text-muted'), font: { size: 11 } } },
+        tooltip: { callbacks: { label: ctx => ctx.dataset.label + ': ' + ctx.parsed.r + '%' } }
       }
     }
   });
 }
+
 
 // "% Canadian, with dashed target line" chart, shared by the Overview tab's
 // year-over-year trend (canChart) and the Report tab's per-period trend
@@ -2906,7 +2757,6 @@ function renderReport(){
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
 
-  // Library coverage + fingerprint (Reports: period vs prior coverage %)
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);
@@ -2915,20 +2765,14 @@ function renderReport(){
     const known = knownCatalogCounts(bounds ? bounds.to : null);
     const prevBounds = prevKey ? periodDateBounds(type, prevKey) : null;
     const prevKnown = knownCatalogCounts(prevBounds ? prevBounds.to : null);
-    renderMusicRatioChart(
-      'reportMusicRatioChart', 'reportMusicRatioStats', 'reportMusicRatio',
-      curCounts, known, prevCounts, prevKnown, prevLbl
-    );
+    renderMusicRatioChart('reportMusicRatioChart', 'reportMusicRatioStats', 'reportMusicRatio', curCounts, known, prevCounts, prevKnown, prevLbl);
     const dayCount = periodDayCount(type, key) || 1;
     const curFp = computeListeningFingerprint(curScrobbles, dayCount, cur.activeDays, bounds);
     let prevFp = null;
     if(prevScrobbles.length && prevKey){
-      const prevDays = periodDayCount(type, prevKey) || 1;
-      prevFp = computeListeningFingerprint(prevScrobbles, prevDays, prev.activeDays, prevBounds);
+      prevFp = computeListeningFingerprint(prevScrobbles, periodDayCount(type, prevKey) || 1, prev.activeDays, prevBounds);
     }
-    renderListeningFingerprintChart(
-      'reportListeningFingerprintChart', 'reportListeningFingerprint', curFp, prevFp, prevLbl
-    );
+    renderListeningFingerprintChart('reportListeningFingerprintChart', 'reportListeningFingerprint', curFp, prevFp, prevLbl);
   }
 
   // ---- quick facts ----

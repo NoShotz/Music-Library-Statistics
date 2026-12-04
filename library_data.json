@@ -7024,6 +7024,22 @@
       ]
     },
     {
+      "artist": "Uriah Heep",
+      "artistCountry": "England; United Kingdom",
+      "albums": [
+        {
+          "album": "Demons And Wizards",
+          "year": 1972,
+          "tracks": [
+            {
+              "title": "The Wizard",
+              "length": "2:59"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "artist": "Van Halen",
       "artistCountry": "United States",
       "albums": [

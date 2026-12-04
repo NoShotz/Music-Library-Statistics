@@ -2142,8 +2142,10 @@ function normalizedEntropy(counts, total){
 }
 
 // Rank-weight every artist by cumulative plays through asOfDateStr (null = all time).
-// Rank 1 → weight 1, rank 2 → 1/2, rank k → 1/k. No hard top-N cutoff: favourites
-// are global-as-of-period-end, not "most played this week/month/year".
+// Weights fall off logarithmically with rank, scaled to library size N:
+// rank 1 → 1, rank k → 1 - ln(k)/ln(N), last-ranked artist → 0. No hard top-N
+// cutoff: favourites are global-as-of-period-end, not "most played this
+// week/month/year".
 function artistRankWeightsAsOf(asOfDateStr){
   const counts = {};
   (ENRICHED||[]).forEach(r=>{
@@ -2214,7 +2216,7 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
 
   // Concentration: average rank-weight of artists played in this period, where
   // rank is global cumulative standings as of the period end. Playing only your
-  // #1 all-time artist → ~100%; only obscure/new artists → near 0%.
+  // #1 all-time artist → ~100%; only your least-played artists → near 0%.
   const rankWeights = artistRankWeightsAsOf(dateBounds ? dateBounds.to : null);
   let weightSum = 0;
   list.forEach(r=>{ weightSum += rankWeights[r.artist] || 0; });

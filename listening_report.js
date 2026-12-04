@@ -1133,6 +1133,23 @@ function canadianDailyFor(scrobbles, weekKey){
   ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
 }
 
+// Daily % Canadian for a calendar month — denser than weekly buckets so the
+// month report's line chart has ~28–31 points (at least as many as the week view's 7).
+function canadianDailyForMonth(scrobbles, monthKey){
+  if(!COUNTRY_BY_ARTIST) return null;
+  const [y,m] = monthKey.split('-').map(Number);
+  const dim = daysInMonth(y, m);
+  const days = Array.from({length:dim}, (_,i)=>
+    monthKey + '-' + String(i+1).padStart(2,'0')
+  );
+  const cutoff = lastKnownDateStr();
+  return canadianBucketsFor(
+    scrobbles, days,
+    r => r.dateStr,
+    d => cutoff!=null && d <= cutoff
+  ).map(row=>({ date: row.key, pct: row.pct, total: row.total }));
+}
+
 function countryRowsFor(scrobbles){
   if(!COUNTRY_BY_ARTIST) return null;
   const totals = {}, byArtist = {}, displayName = {};
@@ -2443,20 +2460,11 @@ function renderMonthBarChart(containerId, monthKey, scrobbles){
   });
 }
 
-// Report tab "Canadian content" sub-period chart -- one bucket size per
-// report type, one level finer than what that report already shows up top
-// (year → per month, month → per week, week → per day). Same line+target-
-// line shape as the Overview year-over-year chart, just scoped to the active
-// period instead of all-time. Unlike the sub-period heatmap (which buckets
-// year/month reports down to individual days), this stays one notch
-// coarser than that -- a day-level % Canadian reading is mostly noise
-// (a handful of scrobbles flips it between 0/25/50/75/100%), whereas month
-// buckets (for a year) and week buckets (for a month) still carry a
-// reasonable sample. Week reports have no finer bucket to fall back to, so
-// they get daily buckets and lean on the fixed 35% target line -- since
-// that's a constant property of the library's block design, not a
-// statistical trend, it stays meaningful even when the data points either
-// side of it are noisy.
+// Report tab "Canadian content" sub-period chart -- year → per month,
+// month → per day, week → per day. Month uses daily buckets so the line has
+// ~28–31 points (at least as dense as the week view's 7) instead of only
+// ~4–5 week points. Day-level % can be noisy on light-listening days; the
+// fixed 35% target line still anchors the chart.
 function renderReportCanChart(type, key, curScrobbles){
   const card = document.getElementById('reportCanChartCard');
   destroyChart('reportCan');
@@ -2469,8 +2477,8 @@ function renderReportCanChart(type, key, curScrobbles){
     rows = canadianMonthlyFor(curScrobbles, Number(key));
     labels = rows.map(r=>monthNames[r.month-1]);
   } else if(type==='month'){
-    rows = canadianWeeklyFor(curScrobbles, key);
-    labels = rows.map(r=>fmtDayMonth(r.weekStart));
+    rows = canadianDailyForMonth(curScrobbles, key);
+    labels = rows.map(r=>fmtDayMonth(r.date));
   } else {
     rows = canadianDailyFor(curScrobbles, key);
     labels = dayNames;

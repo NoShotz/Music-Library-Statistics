@@ -2151,9 +2151,10 @@ function artistRankWeightsAsOf(asOfDateStr){
     counts[r.artist] = (counts[r.artist]||0) + 1;
   });
   const ranked = Object.keys(counts).sort((a,b)=>counts[b]-counts[a]);
+  const N = ranked.length;
   const weights = {};
   ranked.forEach((artist, i)=>{
-    weights[artist] = 1 / (i + 1);
+    weights[artist] = N > 1 ? 1 - Math.log(i + 1) / Math.log(N) : 1;
   });
   return weights;
 }

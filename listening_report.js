@@ -1062,43 +1062,92 @@ function canadianBucketsFor(scrobbles, buckets, keyOf){
     .filter(row => row.total > 0);
 }
 
-// Overview: one point per calendar quarter.
+// Overview: one point per calendar quarter, as a trailing 4-quarter pooled
+// share (one year) -- the same approach the Report tab uses, just with
+// quarters as the buckets. Every quarter from the first to the last scrobble is
+// in `buckets`, so `x` (position in that list) gives the chart real spacing.
 function canadianQuarterlyFor(scrobbles){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!COUNTRY_BY_ARTIST || !scrobbles.length) return null;
   const quarterKey = r=>{
     const m = Number(String(r.monthKey||'').slice(5,7)) || 1;
     return r.year + '-Q' + Math.ceil(m / 3);
   };
   const keys = Array.from(new Set(scrobbles.map(quarterKey))).sort();
-  return canadianBucketsFor(scrobbles, keys, quarterKey)
-    .map(row=>{
-      const [y, qPart] = String(row.key).split('-Q');
-      return { key: row.key, year: Number(y), quarter: Number(qPart),
-               pct: row.pct, total: row.total, can: row.can };
-    });
+  const [y0, q0] = keys[0].split('-Q').map(Number);
+  const [y1, q1] = keys[keys.length-1].split('-Q').map(Number);
+  const buckets = [];
+  for(let y=y0, q=q0; y<y1 || (y===y1 && q<=q1); ){
+    buckets.push(y + '-Q' + q);
+    if(++q > 4){ q = 1; y++; }
+  }
+  const rows = canadianRollingFor(scrobbles, buckets, quarterKey, 4).map(row=>{
+    const [y, qPart] = row.key.split('-Q');
+    return Object.assign(row, { year: Number(y), quarter: Number(qPart) });
+  });
+  return { buckets, rows };
 }
 
-// Report tab, Week period: one point per day (Monday-start week).
+// The last calendar day the dataset covers; Report charts stop here so an
+// in-progress week/month isn't drawn out into days that haven't happened.
+function lastDataDateStr(){
+  return (ENRICHED && ENRICHED.length) ? ENRICHED[ENRICHED.length-1].dateStr : null;
+}
+
+// Rolling *pooled* Canadian share over an ordered list of buckets: for each
+// bucket, Canadian scrobbles / all matched scrobbles across that bucket and
+// the (win-1) before it. Pooling counts (not averaging per-bucket percentages)
+// means a quiet bucket can't swing the line. Windows are clipped to the start
+// of the list, so nothing from outside the report's own period leaks in.
+// A bucket whose whole window has no matched scrobbles is skipped -- that's a
+// genuinely empty stretch, and the real-spacing x-axis shows it as distance.
+// Each row's `x` is the bucket's position in the full list (days/weeks since
+// the period started) and is what the chart places it by.
+function canadianRollingFor(scrobbles, buckets, keyOf, win){
+  const rows = canadianBucketsFor(scrobbles, buckets, keyOf);
+  if(!rows) return null;
+  const byKey = {};
+  rows.forEach(r=>{ byKey[r.key] = r; });
+  const out = [];
+  buckets.forEach((k, i)=>{
+    let can = 0, total = 0;
+    for(let j = Math.max(0, i-win+1); j <= i; j++){
+      const r = byKey[buckets[j]];
+      if(r){ can += r.can; total += r.total; }
+    }
+    if(total > 0) out.push({ key:k, x:i, pct: pct1(can, total), total, can });
+  });
+  return out;
+}
+
+// `buckets` clipped to days that exist in the dataset.
+function bucketsUpToData(buckets){
+  const last = lastDataDateStr();
+  return last ? buckets.filter(b => b <= last) : buckets;
+}
+
+// Report tab, Week period: running share through the week (win = 7 days).
+// Each day's value is "% Canadian so far this week", ending on the week total.
 function canadianDailyFor(scrobbles, weekKey){
   if(!COUNTRY_BY_ARTIST) return null;
   const start = new Date(weekKey+'T00:00:00Z');
   const days = Array.from({length:7}, (_,i)=>ymd(new Date(start.getTime()+i*86400000)));
-  return canadianBucketsFor(scrobbles, days, r => r.dateStr)
-    .map(row=>({ date: row.key, pct: row.pct, total: row.total, can: row.can }));
+  const live = bucketsUpToData(days);
+  return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.dateStr, 7) };
 }
 
-// Report tab, Month period: one point per day.
+// Report tab, Month period: trailing 7-day pooled share, one point per day.
 function canadianDailyForMonth(scrobbles, monthKey){
   if(!COUNTRY_BY_ARTIST) return null;
   const [y,m] = monthKey.split('-').map(Number);
   const days = Array.from({length:daysInMonth(y, m)}, (_,i)=>
     monthKey + '-' + String(i+1).padStart(2,'0')
   );
-  return canadianBucketsFor(scrobbles, days, r => r.dateStr)
-    .map(row=>({ date: row.key, pct: row.pct, total: row.total, can: row.can }));
+  const live = bucketsUpToData(days);
+  return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.dateStr, 7) };
 }
 
-// Report tab, Year period: one point per week (Monday-start).
+// Report tab, Year period: trailing 4-week pooled share, one point per week
+// (Monday-start).
 function canadianWeeklyForYear(scrobbles, year){
   if(!COUNTRY_BY_ARTIST) return null;
   const y = Number(year);
@@ -1109,8 +1158,8 @@ function canadianWeeklyForYear(scrobbles, year){
     weeks.push(ymd(wd));
     wd = new Date(wd.getTime() + 7*86400000);
   }
-  return canadianBucketsFor(scrobbles, weeks, r => r.weekStart)
-    .map(row=>({ weekStart: row.key, pct: row.pct, total: row.total, can: row.can }));
+  const live = bucketsUpToData(weeks);
+  return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.weekStart, 4) };
 }
 
 function countryRowsFor(scrobbles){
@@ -1884,34 +1933,38 @@ function paintOverview(DATA){
     {label:'Scrobbles on busiest day', value:fmtNum(DATA.busiest_day.count)}
   ] : null);
 
-  // Canadian content by quarter (Overview). Empty quarters already omitted.
-  if(DATA.can && DATA.can.quarterlyCanadian && DATA.can.quarterlyCanadian.length){
+  // Canadian content by quarter (Overview): trailing 4-quarter pooled share,
+  // placed by real quarter spacing (same approach as the Report charts).
+  const canSeries = DATA.can && DATA.can.quarterlyCanadian;
+  if(canSeries && canSeries.rows.length){
     document.getElementById('canChartCard').style.display = 'block';
-    const qRows = DATA.can.quarterlyCanadian;
-    // Only Q1 points carry a (thinned) year tick, so the axis always reads as
-    // years instead of autoSkip dropping the labels that give it context.
-    const firstYear = qRows[0].year;
-    const yearStep = (qRows[qRows.length-1].year - firstYear) > 14 ? 2 : 1;
-    buildCanadianLineChart('canChart',
-      qRows.map(d => d.quarter === 1 ? String(d.year) : ('Q'+d.quarter)),
+    const qRows = canSeries.rows, qBuckets = canSeries.buckets;
+    // A tick at each January (every other one on a long history); the label
+    // is the year.
+    const yearsSpan = qRows[qRows.length-1].year - qRows[0].year;
+    const yearStep = yearsSpan > 14 ? 2 : 1;
+    const firstYear = Number(qBuckets[0].split('-Q')[0]);
+    const tickValues = [];
+    qBuckets.forEach((k, i) => {
+      const [y, qn] = k.split('-Q').map(Number);
+      if(qn === 1 && (y - firstYear) % yearStep === 0) tickValues.push(i);
+    });
+    buildCanadianLineChart('canChart', null,
       qRows.map(d=>d.pct),
       c => {
         const row = qRows[c.dataIndex];
-        return `${row.pct}% Canadian (${fmtNum(row.can)} of ${fmtNum(row.total)} scrobbles)`;
+        return `${row.pct}% Canadian (${fmtNum(row.can)} of ${fmtNum(row.total)} scrobbles, trailing 4 quarters)`;
       },
       {
-        titleFn: items => { const row = qRows[items[0].dataIndex]; return `${row.year} Q${row.quarter}`; },
-        xTicks: {
-          autoSkip:false,
-          callback: (v, i) => {
-            const row = qRows[i];
-            return (row && row.quarter===1 && (row.year-firstYear) % yearStep === 0) ? String(row.year) : '';
-          }
-        }
+        xs: qRows.map(d=>d.x),
+        xMin: 0, xMax: Math.max(qBuckets.length-1, 1),
+        xTickValues: tickValues,
+        xLabelFn: i => qBuckets[i] ? qBuckets[i].split('-Q')[0] : '',
+        titleFn: items => { const row = qRows[items[0].dataIndex]; return `${row.year} Q${row.quarter}`; }
       });
     const co = document.getElementById('canCallout');
     co.style.display = 'block';
-    co.innerHTML = `Lifetime average sits at <b>${DATA.can.lifetimePct}%</b> Canadian. Last 30 days: <b>${DATA.can.recentPct!=null ? DATA.can.recentPct+'%' : '—'}</b>.`;
+    co.innerHTML = `Lifetime average sits at <b>${DATA.can.lifetimePct}%</b> Canadian. Last 30 days: <b>${DATA.can.recentPct!=null ? DATA.can.recentPct+'%' : '—'}</b>. Chart shows a trailing 4-quarter share.`;
   }
 
   // Top countries -- replaces the old Canada-only chart
@@ -2335,38 +2388,74 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
 }
 
 
+// Tooltip positioner for the Canadian-content charts: anchor the tooltip to
+// the data point itself. The default ('average') also counts the dashed target
+// line's element at the same x, which pulls the tooltip to a spot between the
+// line and the target instead of on the point.
+if(typeof Chart !== 'undefined' && Chart.Tooltip && Chart.Tooltip.positioners){
+  Chart.Tooltip.positioners.canadianPoint = function(items){
+    const hit = items.find(i => i.datasetIndex === 0) || items[0];
+    return hit ? { x: hit.element.x, y: hit.element.y } : false;
+  };
+}
+
 // "% Canadian, with dashed target line" chart, shared by the Overview tab's
 // quarterly trend (canChart) and the Report tab's per-period trend
 // (reportCanChart). Callers pass only buckets that have data, so the line is
 // always continuous. `tooltipLabelFn` gets the Chart.js tooltip context for
-// the data line (the target line is filtered out of tooltips). `opts` may
-// carry `titleFn` (custom tooltip title) and `xTicks` (extra x-tick options).
+// the data line (the target line is filtered out of tooltips). `opts`:
+//   titleFn  custom tooltip title
+//   xTicks   extra x-tick options (category axis only)
+//   xs       numeric x position per point. When given, the x-axis is a linear
+//            "real spacing" axis: points sit where they fall in time (days or
+//            weeks since the period started), so a quiet stretch shows as
+//            distance instead of looking like consecutive days.
+//   xMin/xMax, xLabelFn  axis bounds and tick label formatter for that axis
+//   xTickValues  optional explicit tick positions (e.g. each January)
 //   - monotone interpolation: smooth, but never overshoots below 0% / above
 //     the real values the way a plain bezier tension does on spiky data
 //   - y-axis floored at 0 so the line can't dip under the axis
-//   - point markers are dropped on dense series (they just look like noise)
-//     and reappear on hover
+//   - point markers are hidden on every Canadian chart and appear only on
+//     hover, so all periods look the same regardless of how many points
+// Positions the tooltip on the data point itself rather than averaging in
+// the dashed target line's element at the same x.
+if(typeof Chart !== 'undefined' && Chart.Tooltip && Chart.Tooltip.positioners){
+  Chart.Tooltip.positioners.canadianPoint = function(items){
+    const hit = items.find(i => i.datasetIndex === 0) || items[0];
+    return hit ? { x: hit.element.x, y: hit.element.y } : false;
+  };
+}
+
 function buildCanadianLineChart(canvasId, labels, pcts, tooltipLabelFn, opts){
   opts = opts || {};
   const line = cssColor('--color-canadian-line');
-  const dense = pcts.length > 40;
+  const linear = Array.isArray(opts.xs);
+  const T = CANADIAN_TARGET_PCT;
   const tooltipCallbacks = { label: tooltipLabelFn };
   if(opts.titleFn) tooltipCallbacks.title = opts.titleFn;
+  const xScale = linear
+    ? { type:'linear', min:opts.xMin, max:opts.xMax, grid:{display:false},
+        ticks:{ precision:0, maxTicksLimit:8, maxRotation:0,
+                callback: v => Number.isInteger(v) && opts.xLabelFn ? opts.xLabelFn(v) : '' },
+        afterBuildTicks: opts.xTickValues ? (scale => { scale.ticks = opts.xTickValues.map(value => ({ value })); }) : undefined }
+    : { grid:{display:false}, ticks: Object.assign({ autoSkip:true, maxTicksLimit:16, maxRotation:0 }, opts.xTicks) };
   return new Chart(document.getElementById(canvasId), {
     type:'line',
-    data:{ labels,
+    data:{ labels: linear ? undefined : labels,
       datasets:[
-        { data: pcts, borderColor: line, backgroundColor: cssColor('--color-canadian-fill'), fill:true,
+        { data: linear ? pcts.map((y,i)=>({x:opts.xs[i], y})) : pcts,
+          borderColor: line, backgroundColor: cssColor('--color-canadian-fill'), fill:true,
           cubicInterpolationMode:'monotone', borderWidth:2,
-          pointRadius: dense ? 0 : 3, pointHoverRadius:5, pointBackgroundColor: line },
-        { data: pcts.map(()=>CANADIAN_TARGET_PCT), borderColor:cssColor('--color-canadian-target'),
+          pointRadius:0, pointHoverRadius:5, pointBackgroundColor: line },
+        { data: linear ? pcts.map((_,i)=>({x:opts.xs[i], y:T})) : pcts.map(()=>T),
+          borderColor:cssColor('--color-canadian-target'),
           borderDash:[4,4], borderWidth:1, pointRadius:0, pointHoverRadius:0, pointHitRadius:0 }
       ]},
     options:{ responsive:true, maintainAspectRatio:false,
       interaction:{ mode:'index', intersect:false },
-      plugins:{ legend:{display:false}, tooltip:{ filter: item => item.datasetIndex===0, callbacks: tooltipCallbacks } },
+      plugins:{ legend:{display:false}, tooltip:{ position:'canadianPoint', filter: item => item.datasetIndex===0, callbacks: tooltipCallbacks } },
       scales:{
-        x:{ grid:{display:false}, ticks: Object.assign({ autoSkip:true, maxTicksLimit:16, maxRotation:0 }, opts.xTicks) },
+        x: xScale,
         y:{ min:0, suggestedMax:40, grid:{color:cssColor('--color-chart-grid')}, ticks:{ callback: v=>v+'%' } }
       }
     }
@@ -2456,43 +2545,55 @@ function renderMonthBarChart(containerId, monthKey, scrobbles){
   });
 }
 
-// Report tab "Canadian content" sub-period chart -- one bucket size per
-// report type (year → per week, month → per day, week → per day). Same
-// line+target-line shape as the Overview quarterly chart, just scoped to the
-// active period instead of all-time. Days with no matched scrobbles are
-// omitted, so the line is continuous. Daily readings can be noisy (a handful
-// of scrobbles flips a day between 0/25/50/75/100%), so the tooltip shows
-// the scrobble count behind each point, and the fixed target line gives a
-// steady reference either way.
+// Report tab "Canadian content" sub-period chart, one point per day (week and
+// month reports) or per week (year reports). To keep it smooth without
+// distorting anything, each point is a pooled share over a short window:
+//   year  → trailing 4 weeks      month → trailing 7 days
+//   week  → running share since Monday (ends on the week's total)
+// Counts are pooled (Canadian / all scrobbles in the window), never averaged
+// percentages, and windows never reach outside the report's own period. Points
+// sit on a real-spacing x-axis, so an empty stretch shows as distance. The
+// tooltip names the window and shows the scrobble count behind every value.
+const CAN_CHART_NOTES = {
+  year:  { tip:'trailing 4 weeks',        callout:'a trailing 4-week share' },
+  month: { tip:'trailing 7 days',         callout:'a trailing 7-day share' },
+  week:  { tip:'so far this week',        callout:'the running share through the week' }
+};
 function renderReportCanChart(type, key, curScrobbles){
   const card = document.getElementById('reportCanChartCard');
   destroyChart('reportCan');
   if(!COUNTRY_BY_ARTIST){ card.style.display = 'none'; return; }
 
-  const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-  let rows, labels;
-  // All series omit buckets with no matched scrobbles (no defined %).
-  if(type==='year'){
-    rows = canadianWeeklyForYear(curScrobbles, key) || [];
-    labels = rows.map(r=>fmtDayMonth(r.weekStart));
-  } else if(type==='month'){
-    rows = canadianDailyForMonth(curScrobbles, key) || [];
-    labels = rows.map(r=>fmtDayMonth(r.date));
-  } else {
-    rows = canadianDailyFor(curScrobbles, key) || [];
-    labels = rows.map(r=>{
-      const d = new Date(r.date + 'T00:00:00Z');
-      return dayNames[(d.getUTCDay() + 6) % 7];
-    });
-  }
-
+  const series = type==='year'  ? canadianWeeklyForYear(curScrobbles, key)
+               : type==='month' ? canadianDailyForMonth(curScrobbles, key)
+               :                  canadianDailyFor(curScrobbles, key);
+  const rows = series && series.rows, buckets = series && series.buckets;
   if(!rows || !rows.length){ card.style.display = 'none'; return; }
   card.style.display = '';
 
-  CHART_REFS.reportCan = buildCanadianLineChart('reportCanChart', labels, rows.map(r=>r.pct), c => {
+  const bucketLabel = i => {
+    const b = buckets[i];
+    if(!b) return '';
+    if(type==='week') return dayNames[(new Date(b+'T00:00:00Z').getUTCDay() + 6) % 7];
+    return fmtDayMonth(b);
+  };
+  const note = CAN_CHART_NOTES[type].tip;
+
+  CHART_REFS.reportCan = buildCanadianLineChart('reportCanChart', null, rows.map(r=>r.pct), c => {
     const row = rows[c.dataIndex];
-    return `${row.pct}% Canadian (${fmtNum(row.can)} of ${fmtNum(row.total)} scrobbles)`;
+    return `${row.pct}% Canadian (${fmtNum(row.can)} of ${fmtNum(row.total)} scrobbles, ${note})`;
+  }, {
+    xs: rows.map(r=>r.x),
+    xMin: 0, xMax: Math.max(buckets.length-1, 1),
+    xLabelFn: bucketLabel,
+    titleFn: items => {
+      const row = rows[items[0].dataIndex];
+      const b = row.key;
+      return type==='year' ? 'Week of ' + fmtDayMonth(b)
+           : type==='week' ? dayNames[(new Date(b+'T00:00:00Z').getUTCDay() + 6) % 7] + ' ' + fmtDayMonth(b)
+           : fmtDayMonth(b);
+    }
   });
 }
 
@@ -2787,7 +2888,7 @@ function renderReport(){
     const co = document.getElementById('reportCanCallout');
     co.style.display = 'block';
     const prevBit = (prev.canadian && prev.canadian.pct!=null) ? ` Previous period: <b>${prev.canadian.pct}%</b>.` : '';
-    co.innerHTML = `<b>${cur.canadian.pct}%</b> Canadian this period.${prevBit}`;
+    co.innerHTML = `<b>${cur.canadian.pct}%</b> Canadian this period.${prevBit} Chart shows ${CAN_CHART_NOTES[type].callout}.`;
   } else {
     document.getElementById('reportCanCallout').style.display = 'none';
   }

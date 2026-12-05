@@ -5286,6 +5286,22 @@
       ]
     },
     {
+      "artist": "Simple Minds",
+      "artistCountry": "Scotland; United Kingdom",
+      "albums": [
+        {
+          "album": "The Breakfast Club",
+          "year": 1985,
+          "tracks": [
+            {
+              "title": "Don't You (Forget About Me)",
+              "length": "6:36"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "artist": "Simple Plan",
       "artistCountry": "Canada",
       "albums": [

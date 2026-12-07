@@ -88,6 +88,15 @@ function esc(v){
 // Records shown in the Overview's and Reports' lists/side stats. Report
 // discovery lists are capped at this many rows.
 const DISCOVERY_LIMIT = 5;
+const MS_PER_DAY = 86400000;
+const TOP_LIST_SIZE = 5;   // rows in each "top" list on the Overview and Reports
+
+// Shows or hides an element (or the element with this id). `shown` is the
+// display value used when visible (default 'block').
+function setVisible(target, visible, shown){
+  const el = typeof target === 'string' ? document.getElementById(target) : target;
+  el.style.display = visible ? (shown || 'block') : 'none';
+}
 
 async function boot(){
   // 1. Load the raw, unmodified Last.fm export -- required
@@ -99,11 +108,11 @@ async function boot(){
     if(!raw.scrobbles || !Array.isArray(raw.scrobbles)) throw new Error('unexpected shape: missing scrobbles[]');
   } catch(err){
     console.error('Failed to load lastfm_data.json', err);
-    document.getElementById('loadError').style.display = 'block';
+    setVisible('loadError', true);
     return;
   }
   SCROBBLES = raw.scrobbles;
-  document.getElementById('mainWrap').style.display = 'block';
+  setVisible('mainWrap', true);
   document.getElementById('heroUser').textContent = raw.username || '';
 
   // 2. Try to load the library metadata (artist country, release year, track length) -- optional
@@ -729,7 +738,7 @@ function buildPeriodIndexes(enriched){
   const lastWd = new Date(enriched[enriched.length-1].weekStart+'T00:00:00Z');
   while(wd<=lastWd){
     allWeeks.push(ymd(wd));
-    wd = new Date(wd.getTime()+7*86400000);
+    wd = new Date(wd.getTime()+7*MS_PER_DAY);
   }
 
   return {year:allYears, month:allMonths, week:allWeeks};
@@ -744,7 +753,7 @@ function periodLabel(type, key){
   }
   if(type==='week'){
     const start = new Date(key+'T00:00:00Z');
-    const end = new Date(start.getTime()+6*86400000);
+    const end = new Date(start.getTime()+6*MS_PER_DAY);
     const fmt = d => d.toLocaleDateString('en-US',{
       month:'short',
       day:'numeric',
@@ -780,6 +789,31 @@ function prevPeriodKey(type, key){
 }
 
 // ---------- shared aggregation building blocks ----------
+// Row shapes for the "top" lists, shared by the Overview, Reports and Library.
+function topArtistsOf(scrobbles, n){
+  return topN(scrobbles, r=>r.artist, n, (k,c)=>({artist:canonicalArtistName(k), count:c}));
+}
+function topAlbumsOf(scrobbles, n){
+  return topN(scrobbles, r=>albumKey(r), n, (k,c)=>{
+    const d = albumDisplay(k);
+    return { artist: d.artist, album: d.album, key: k, count: c };
+  });
+}
+// albumFallback: optional {trackKey: album}, used when the library has no
+// album on file for a track.
+function topTracksOf(scrobbles, n, albumFallback){
+  return topN(scrobbles, r=>trackKey(r.artist, r.track), n, (k,c)=>{
+    const [artist, track] = splitKey(k);
+    const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
+    return {
+      artist: canonicalArtistName(artist),
+      track: canonicalTrackName(artist, track),
+      album: (meta && meta.album) || (albumFallback && albumFallback[k]) || '',
+      count: c
+    };
+  });
+}
+
 function topN(scrobbles, keyFn, n, mapFn){
   const counts = {};
   scrobbles.forEach(r=>{ const k=keyFn(r); counts[k]=(counts[k]||0)+1; });
@@ -812,7 +846,7 @@ function streakStats(scrobbles){
   for(let i=1;i<sorted.length;i++){
     const prev = new Date(sorted[i-1]+'T00:00:00Z');
     const curD = new Date(sorted[i]+'T00:00:00Z');
-    const diff = Math.round((curD-prev)/86400000);
+    const diff = Math.round((curD-prev)/MS_PER_DAY);
     cur = (diff===1) ? cur+1 : 1;
     if(cur>longest) longest = cur;
   }
@@ -850,6 +884,48 @@ function renderChartSideStat(elId, groups){
   el.innerHTML = (groups && groups.length)
     ? groups.map(g => `<div class="cs-group"><div class="cs-label">${g.label}</div><div class="cs-value">${g.value}</div></div>`).join('')
     : `<div class="cs-label">No scrobbles in this period.</div>`;
+}
+
+// ---------- breakdown cards shared by the Overview and Reports tabs ----------
+
+// Country map card. Shows it when there are rows; otherwise hides it and, if
+// there is a "pending" notice, shows that per `pendingWhenEmpty`
+// ('block' | 'none'): the Overview always explains the missing library file,
+// the Reports only when the library is actually missing.
+function renderCountryBreakdown(o){
+  const has = !!(o.rows && o.rows.length);
+  setVisible(o.cardId, has);
+  if(has) renderCountryMap(o.mapId, o.scope, o.rows, o.total);
+  if(o.pendingId) document.getElementById(o.pendingId).style.display = has ? 'none' : o.pendingWhenEmpty;
+}
+
+// Decade chart card. `chartKey` is the CHART_REFS slot, so the Overview's and
+// the Reports' charts are destroyed independently of each other.
+function renderDecadeBreakdown(cardId, canvasId, chartKey, rows, total){
+  const has = !!(rows && rows.length);
+  setVisible(cardId, has);
+  destroyChart(chartKey);
+  if(has) CHART_REFS[chartKey] = renderDecadeBarChart(canvasId, rows, total, goToLibraryByDecade);
+}
+
+// Element ids of the "Library coverage" and "Listening fingerprint" cards.
+const OVERVIEW_RATIO_IDS = {
+  ratioCanvas:'musicRatioChart', ratioStats:'musicRatioStats', ratioKey:'musicRatio',
+  fingerprintCanvas:'listeningFingerprintChart', fingerprintKey:'listeningFingerprint'
+};
+const REPORT_RATIO_IDS = {
+  ratioCanvas:'reportMusicRatioChart', ratioStats:'reportMusicRatioStats', ratioKey:'reportMusicRatio',
+  fingerprintCanvas:'reportListeningFingerprintChart', fingerprintKey:'reportListeningFingerprint'
+};
+
+// Library-coverage + listening-fingerprint charts. `cur` and `prev` are
+// {counts, known, fingerprint[, label]}; prev is null when there is nothing
+// to compare against (the Overview).
+function renderRatioAndFingerprint(ids, cur, prev){
+  renderMusicRatioChart(ids.ratioCanvas, ids.ratioStats, ids.ratioKey, cur.counts, cur.known,
+    prev ? prev.counts : null, prev ? prev.known : null, prev ? prev.label : null);
+  renderListeningFingerprintChart(ids.fingerprintCanvas, ids.fingerprintKey, cur.fingerprint,
+    prev ? prev.fingerprint : null, prev ? prev.label : null);
 }
 
 // ---------- builders shared by the Overview and Report tabs ----------
@@ -1210,7 +1286,7 @@ function bucketsUpToData(buckets){
 // The seven calendar dates (YYYY-MM-DD, Mon-Sun) of the week starting on weekKey.
 function weekDates(weekKey){
   const start = new Date(weekKey+'T00:00:00Z');
-  return Array.from({length:7}, (_,i)=> ymd(new Date(start.getTime() + i*86400000)));
+  return Array.from({length:7}, (_,i)=> ymd(new Date(start.getTime() + i*MS_PER_DAY)));
 }
 
 // Report tab, Week period: running share through the week (win = 7 days).
@@ -1243,7 +1319,7 @@ function canadianWeeklyForYear(scrobbles, year){
   const lastWd = new Date(mondayOf(y + '-12-31') + 'T00:00:00Z');
   while(wd <= lastWd){
     weeks.push(ymd(wd));
-    wd = new Date(wd.getTime() + 7*86400000);
+    wd = new Date(wd.getTime() + 7*MS_PER_DAY);
   }
   const live = bucketsUpToData(weeks);
   return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.weekStart, 4) };
@@ -1368,13 +1444,12 @@ function discoveryRows(newResult, type){
   });
 }
 
-function computeStats(scrobbles, periodType, periodKey){
+// Stats that mean the same thing for any set of scrobbles (the whole history
+// on the Overview, one period on the Reports tab).
+function computeScopeStats(scrobbles){
   const weekday = weekdayPattern(scrobbles);
   const hourArr = hourPattern(scrobbles);
   const {activeDays, longestStreak} = streakStats(scrobbles);
-  const newArtists = computeNew(scrobbles,'artist',periodType,periodKey);
-  const newAlbums = computeNew(scrobbles,'album',periodType,periodKey);
-  const newTracks = computeNew(scrobbles,'track',periodType,periodKey);
   return {
     n: scrobbles.length,
     weekday, hourArr,
@@ -1382,32 +1457,29 @@ function computeStats(scrobbles, periodType, periodKey){
     busiestDay: busiestDay(scrobbles),
     busiestHour: busiestHour(hourArr),
     totalSeconds: totalSecondsFor(scrobbles),
-    topArtists: topN(scrobbles, r=>r.artist, 5, (k,c)=>({artist:canonicalArtistName(k),count:c})),
-    topAlbums: topN(scrobbles, r=>albumKey(r), 5, (k,c)=>{
-      const d = albumDisplay(k);
-      return { artist: d.artist, album: d.album, key: k, count: c };
-    }),
-    topTracks: topN(scrobbles, r=>trackKey(r.artist, r.track), 5, (k,c)=>{
-      const [artist,track]=splitKey(k);
-      const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
-      return {
-        artist: canonicalArtistName(artist),
-        track: canonicalTrackName(artist, track),
-        album: (meta && meta.album) || '',
-        count: c
-      };
-    }),
+    topArtists: topArtistsOf(scrobbles, TOP_LIST_SIZE),
+    topAlbums: topAlbumsOf(scrobbles, TOP_LIST_SIZE),
+    topTracks: topTracksOf(scrobbles, TOP_LIST_SIZE),
+    countryRows: countryRowsFor(scrobbles),
+    canadian: canadianStatsFor(scrobbles),
+    decades: decadeRowsFor(scrobbles)
+  };
+}
+
+// Report-tab stats: the scope stats plus what's new in this period.
+function computeStats(scrobbles, periodType, periodKey){
+  const newArtists = computeNew(scrobbles,'artist',periodType,periodKey);
+  const newAlbums = computeNew(scrobbles,'album',periodType,periodKey);
+  const newTracks = computeNew(scrobbles,'track',periodType,periodKey);
+  return Object.assign(computeScopeStats(scrobbles), {
     newArtists, newAlbums, newTracks,
     discoveries: {
       artists: discoveryRows(newArtists,'artist'),
       albums: discoveryRows(newAlbums,'album'),
       tracks: discoveryRows(newTracks,'track')
     },
-    firstScrobble: scrobbles.length ? scrobbles[0] : null,
-    countryRows: countryRowsFor(scrobbles),
-    canadian: canadianStatsFor(scrobbles),
-    decades: decadeRowsFor(scrobbles)
-  };
+    firstScrobble: scrobbles.length ? scrobbles[0] : null
+  });
 }
 
 // ---------- heatmap data builders (replace the old sub-period bar chart) ----------
@@ -1451,7 +1523,7 @@ function buildYearsHeatmap(scrobbles){
     const isLeap = (y%4===0 && y%100!==0) || y%400===0;
     const daysInYear = isLeap ? 366 : 365;
     for(let d=0; d<daysInYear; d++){
-      const dt = new Date(Date.UTC(y,0,1) + d*86400000);
+      const dt = new Date(Date.UTC(y,0,1) + d*MS_PER_DAY);
       const iso = dt.toISOString().slice(0,10);
       matrix[ri][d] = 0;
       cellMeta[ri][d] = fmtDateNice(iso);
@@ -1462,7 +1534,7 @@ function buildYearsHeatmap(scrobbles){
   scrobbles.forEach(r=>{
     const ri = yearIndex.get(r.year);
     const jan1 = Date.UTC(r.year,0,1);
-    const dayIdx = Math.round((new Date(r.dateStr+'T00:00:00Z') - jan1) / 86400000);
+    const dayIdx = Math.round((new Date(r.dateStr+'T00:00:00Z') - jan1) / MS_PER_DAY);
     matrix[ri][dayIdx]++;
   });
 
@@ -1873,47 +1945,35 @@ function absChange(curVal, prevVal){
 // ============================================================
 // OVERVIEW TAB
 // ============================================================
-function renderOverview(){
+// Everything the Overview tab shows, computed from the full history: totals,
+// top-5 lists, per-year discoveries, hour/weekday patterns, country and decade
+// breakdowns and the Canadian-content series. Pure data -- nothing is drawn
+// here (the Reports tab does the same with computeStats).
+function computeOverviewData(){
   const s = ENRICHED;
   const n = s.length;
-  const firstMs = s[0].date, lastMs = s[n-1].date;
+  const lastMs = s[n-1].date;
   const firstDay = s[0].dateStr, lastDay = s[n-1].dateStr;
-  const spanDays = Math.round((Date.parse(lastDay+'T00:00:00Z') - Date.parse(firstDay+'T00:00:00Z'))/86400000);
+  const spanDays = Math.round((Date.parse(lastDay+'T00:00:00Z') - Date.parse(firstDay+'T00:00:00Z'))/MS_PER_DAY);
 
-  const stats = computeStats(s, 'year', String(s[0].year)); // periodType/key unused for new% at all-time scale but harmless
-  // all-time "new" doesn't mean much, so recompute unique counts / top lists directly instead:
-  const artistCounts = {};
-  s.forEach(r=>{ artistCounts[r.artist] = (artistCounts[r.artist]||0)+1; });
-  const uniqueArtists = Object.keys(artistCounts).length;
+  // Everything that is computed the same way for any set of scrobbles (top
+  // lists, hour/weekday patterns, streaks, hours, country/decade rows, busiest
+  // day, Canadian share) comes from computeScopeStats, as on the Reports tab.
+  const all = computeScopeStats(s);
 
-  const albumKeys = new Set(), trackKeys = new Set();
-  s.forEach(r=>{ albumKeys.add(albumKey(r)); trackKeys.add(trackKey(r.artist, r.track)); });
-  const uniqueAlbums = albumKeys.size, uniqueTracks = trackKeys.size;
-
-  const topArtists = topN(s, r=>r.artist, 5, (k,c)=>({artist:canonicalArtistName(k),count:c}));
-  const topTracks = topN(s, r=>trackKey(r.artist, r.track), 5, (k,c)=>{
-    const [artist,track]=splitKey(k);
-    const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
-    return {
-      artist: canonicalArtistName(artist),
-      track: canonicalTrackName(artist, track),
-      album: (meta && meta.album) || '',
-      count: c
-    };
-  });
-  const topAlbums = topN(s, r=>albumKey(r), 5, (k,c)=>{
-    const d = albumDisplay(k);
-    return { artist: d.artist, album: d.album, key: k, count: c };
-  });
+  // Unique counts. Artists are matched on the raw name here, as the Overview
+  // has always done.
+  const uniqueArtists = new Set(s.map(r=>r.artist)).size;
+  const uniqueAlbums = new Set(s.map(r=>albumKey(r))).size;
+  const uniqueTracks = new Set(s.map(r=>trackKey(r.artist, r.track))).size;
 
   const yearCounts = {};
   s.forEach(r=>{ yearCounts[r.year] = (yearCounts[r.year]||0)+1; });
   const yearly = Object.keys(yearCounts).map(Number).sort((a,b)=>a-b).map(y=>({year:y,count:yearCounts[y]}));
 
-  const hourOfDay = hourPattern(s).map((count,hour)=>({hour,count}));
+  const hourOfDay = all.hourArr.map((count,hour)=>({hour,count}));
   const dowOrder = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-  const weekdayArr = weekdayPattern(s);
-  const dayOfWeek = dowOrder.map((d,i)=>({day:d, count:weekdayArr[i]}));
+  const dayOfWeek = dowOrder.map((d,i)=>({day:d, count:all.weekday[i]}));
 
   // Mirrors the Report tab's Discoveries lists (new artists/albums/tracks),
   // just bucketed by year and rendered as a grouped bar chart instead of lists.
@@ -1931,18 +1991,14 @@ function renderOverview(){
     tracks: discoveryTracksByYear[y]||0
   }));
 
-  const {activeDays, longestStreak} = streakStats(s);
-
-  const totalSeconds = TRACK_META ? totalSecondsFor(s) : null;
-  const totalHours = TRACK_META ? Math.round(totalSeconds/3600*10)/10 : null;
-  const countryRows = countryRowsFor(s);
-  const decade = TRACK_META ? decadeRowsFor(s).filter(d=>d.count>5) : null;
-  const busiestDayAllTime = busiestDay(s);
+  const totalSeconds = all.totalSeconds;
+  const totalHours = totalSeconds != null ? Math.round(totalSeconds/3600*10)/10 : null;
+  const decade = all.decades ? all.decades.filter(d=>d.count>5) : null;
 
   let canData = null;
   if(COUNTRY_BY_ARTIST){
-    const canLifetime = canadianStatsFor(s);
-    const cutoff30 = lastMs - 30*86400000;
+    const canLifetime = all.canadian;
+    const cutoff30 = lastMs - 30*MS_PER_DAY;
     const canRecent = canadianStatsFor(s.filter(r=>r.date>=cutoff30));
     const quarterlyCanadian = canadianQuarterlyFor(s);
     canData = {
@@ -1951,15 +2007,19 @@ function renderOverview(){
     };
   }
 
-  paintOverview({
+  return {
     total_scrobbles:n, unique_artists:uniqueArtists, unique_albums:uniqueAlbums, unique_tracks:uniqueTracks,
     first_date: firstDay,
-    last_date: lastDay, span_days: spanDays, active_days: activeDays,
-    longest_streak: longestStreak, yearly, top_artists: topArtists, top_tracks: topTracks,
-    top_albums: topAlbums, hour_of_day: hourOfDay, day_of_week: dayOfWeek, discovery,
-    country_rows: countryRows, total_hours: totalHours, total_seconds: totalSeconds,
-    busiest_day: busiestDayAllTime, decade, can: canData
-  });
+    last_date: lastDay, span_days: spanDays, active_days: all.activeDays,
+    longest_streak: all.longestStreak, yearly, top_artists: all.topArtists, top_tracks: all.topTracks,
+    top_albums: all.topAlbums, hour_of_day: hourOfDay, day_of_week: dayOfWeek, discovery,
+    country_rows: all.countryRows, total_hours: totalHours, total_seconds: totalSeconds,
+    busiest_day: all.busiestDay, decade, can: canData
+  };
+}
+
+function renderOverview(){
+  renderOverviewContent(computeOverviewData());
 }
 
 function setChartDefaults(){
@@ -1977,7 +2037,7 @@ function setChartDefaults(){
   Chart.defaults.plugins.tooltip.displayColors = false;
 }
 
-function paintOverviewHero(DATA){
+function renderOverviewHero(DATA){
   document.getElementById('heroScrobbles').textContent = fmtNum(DATA.total_scrobbles);
   const years = (DATA.span_days/365.25).toFixed(1);
   document.getElementById('heroSpan').textContent = years + ' years';
@@ -1993,7 +2053,7 @@ function paintOverviewHero(DATA){
   }
 }
 
-function paintOverviewStats(DATA){
+function renderOverviewStats(DATA){
   const stats = [
     [fmtNum(DATA.total_scrobbles), 'scrobbles'],
     [fmtNum(DATA.unique_artists), 'artists'],
@@ -2018,12 +2078,12 @@ function paintOverviewStats(DATA){
   ).join('');
 }
 
-function paintOverviewCanadian(DATA){
+function renderOverviewCanadian(DATA){
   // Canadian content by quarter (Overview): trailing 4-quarter pooled share,
   // placed by real quarter spacing (same approach as the Report charts).
   const canSeries = DATA.can && DATA.can.quarterlyCanadian;
   if(canSeries && canSeries.rows.length){
-    document.getElementById('canChartCard').style.display = 'block';
+    setVisible('canChartCard', true);
     const qRows = canSeries.rows, qBuckets = canSeries.buckets;
     // A tick at each January (every other one on a long history); the label
     // is the year.
@@ -2051,12 +2111,12 @@ function paintOverviewCanadian(DATA){
         titleFn: items => { const row = qRows[items[0].dataIndex]; return `${row.year} Q${row.quarter}`; }
       });
     const co = document.getElementById('canCallout');
-    co.style.display = 'block';
+    setVisible(co, true);
     co.innerHTML = `Lifetime average sits at <b>${DATA.can.lifetimePct}%</b> Canadian. Last 30 days: <b>${DATA.can.recentPct!=null ? DATA.can.recentPct+'%' : '—'}</b>. Chart shows a trailing 4-quarter share.`;
   }
 }
 
-function paintOverviewCharts(DATA){
+function renderOverviewClockAndWeekday(DATA){
   renderListeningClock('hourChart', 'hourChartBusiest', DATA.hour_of_day.map(d=>d.count));
 
   new Chart(document.getElementById('dowChart'), {
@@ -2072,7 +2132,7 @@ function paintOverviewCharts(DATA){
   renderChartSideStat('dowChartBusiest', busiestWeekdaySideStats(DATA.day_of_week.map(d=>d.count)));
 }
 
-function paintOverviewDiscoveryChart(DATA){
+function renderOverviewDiscoveryChart(DATA){
   const discoveryCanvas = document.getElementById('discoveryChart');
   // datasetIndex 0/1/2 = artists/albums/tracks (same order as the datasets
   // below); index = position along the year axis. Navigates into the Library
@@ -2103,36 +2163,27 @@ function paintOverviewDiscoveryChart(DATA){
   });
 }
 
-function paintOverview(DATA){
+function renderOverviewContent(DATA){
   setChartDefaults();
-  paintOverviewHero(DATA);
-  paintOverviewStats(DATA);
+  renderOverviewHero(DATA);
+  renderOverviewStats(DATA);
 
   renderHeatmap('yearsHeatmap', buildYearsHeatmap(ENRICHED), {scrollXY:true, dateClickable:true, totalScrobbles: DATA.total_scrobbles});
   renderChartSideStat('yearsHeatmapBusiest', busiestDaySideStats(DATA.busiest_day, fmtDateNice));
 
-  paintOverviewCanadian(DATA);
+  renderOverviewCanadian(DATA);
 
-  // Top countries -- replaces the old Canada-only chart
-  if(DATA.country_rows && DATA.country_rows.length){
-    document.getElementById('countryMapCard').style.display = 'block';
-    renderCountryMap('countryMap', 'overview', DATA.country_rows, DATA.total_scrobbles);
-    document.getElementById('countryPendingNotice').style.display = 'none';
-  } else {
-    document.getElementById('countryPendingNotice').style.display = 'block';
-  }
-
-  if(DATA.decade && DATA.decade.length){
-    document.getElementById('decadeChartCard').style.display = 'block';
-    renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
-  }
-
-  {
-    const curCounts = { tracks: DATA.unique_tracks, albums: DATA.unique_albums, artists: DATA.unique_artists };
-    renderMusicRatioChart('musicRatioChart', 'musicRatioStats', 'musicRatio', curCounts, knownCatalogCounts(null), null, null, null);
-    const fp = computeListeningFingerprint(ENRICHED, DATA.span_days || 1, DATA.active_days || 0, null);
-    renderListeningFingerprintChart('listeningFingerprintChart', 'listeningFingerprint', fp, null, null);
-  }
+  renderCountryBreakdown({
+    cardId:'countryMapCard', mapId:'countryMap', scope:'overview',
+    rows: DATA.country_rows, total: DATA.total_scrobbles,
+    pendingId:'countryPendingNotice', pendingWhenEmpty:'block'
+  });
+  renderDecadeBreakdown('decadeChartCard', 'decadeChart', 'overviewDecade', DATA.decade, DATA.total_scrobbles);
+  renderRatioAndFingerprint(OVERVIEW_RATIO_IDS, {
+    counts: { tracks: DATA.unique_tracks, albums: DATA.unique_albums, artists: DATA.unique_artists },
+    known: knownCatalogCounts(null),
+    fingerprint: computeListeningFingerprint(ENRICHED, DATA.span_days || 1, DATA.active_days || 0, null)
+  }, null);
 
   renderTopMusicLists(
     { artist:'artistList', track:'trackList', album:'albumList' },
@@ -2140,8 +2191,8 @@ function paintOverview(DATA){
     { artist: DATA.unique_artists, track: DATA.unique_tracks, album: DATA.unique_albums }
   );
 
-  paintOverviewCharts(DATA);
-  paintOverviewDiscoveryChart(DATA);
+  renderOverviewClockAndWeekday(DATA);
+  renderOverviewDiscoveryChart(DATA);
 }
 
 // ============================================================
@@ -2151,9 +2202,9 @@ function initTabs(){
   document.querySelectorAll('.tab-btn').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       const tab = btn.dataset.tab;
-      document.getElementById('tab-overview').style.display = tab==='overview' ? 'block' : 'none';
-      document.getElementById('tab-report').style.display = tab==='report' ? 'block' : 'none';
-      document.getElementById('tab-library').style.display = tab==='library' ? 'block' : 'none';
+      setVisible('tab-overview', tab==='overview');
+      setVisible('tab-report', tab==='report');
+      setVisible('tab-library', tab==='library');
       document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active', b===btn));
 
       if(tab !== 'library') resetLibraryFilters();
@@ -2261,7 +2312,7 @@ function periodDateBounds(type, key){
     return { from: key+'-01', to: key+'-'+String(last).padStart(2,'0') };
   }
   if(type==='week'){
-    const endMs = Date.parse(key+'T00:00:00Z') + 6*86400000;
+    const endMs = Date.parse(key+'T00:00:00Z') + 6*MS_PER_DAY;
     const end = new Date(endMs);
     const to = end.getUTCFullYear()+'-'+String(end.getUTCMonth()+1).padStart(2,'0')+'-'+String(end.getUTCDate()).padStart(2,'0');
     return { from: key, to };
@@ -2672,14 +2723,14 @@ const CAN_CHART_NOTES = {
 function renderReportCanChart(type, key, curScrobbles){
   const card = document.getElementById('reportCanChartCard');
   destroyChart('reportCan');
-  if(!COUNTRY_BY_ARTIST){ card.style.display = 'none'; return; }
+  if(!COUNTRY_BY_ARTIST){ setVisible(card, false); return; }
 
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   const series = type==='year'  ? canadianWeeklyForYear(curScrobbles, key)
                : type==='month' ? canadianDailyForMonth(curScrobbles, key)
                :                  canadianDailyFor(curScrobbles, key);
   const rows = series && series.rows, buckets = series && series.buckets;
-  if(!rows || !rows.length){ card.style.display = 'none'; return; }
+  if(!rows || !rows.length){ setVisible(card, false); return; }
   card.style.display = '';
 
   const bucketLabel = i => {
@@ -2842,12 +2893,12 @@ function renderReport(){
   const prev = computeStats(prevScrobbles, type, prevKey);
 
   if(cur.n===0){
-    document.getElementById('reportEmpty').style.display = 'block';
-    document.getElementById('reportBody').style.display = 'none';
+    setVisible('reportEmpty', true);
+    setVisible('reportBody', false);
     return;
   }
-  document.getElementById('reportEmpty').style.display = 'none';
-  document.getElementById('reportBody').style.display = 'block';
+  setVisible('reportEmpty', false);
+  setVisible('reportBody', true);
 
   const ctx = {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles};
   renderReportStatGrid(ctx);
@@ -2863,8 +2914,7 @@ function renderReport(){
 }
 
 function renderReportStatGrid(ctx){
-  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  // ---- main stat grid ----
+  const {type, prevKey, cur, prev} = ctx;
   const uniqueArtistsCur = cur.newArtists.uniqueCount, uniqueArtistsPrev = prev.newArtists.uniqueCount;
   const uniqueAlbumsCur = cur.newAlbums.uniqueCount, uniqueAlbumsPrev = prev.newAlbums.uniqueCount;
   const uniqueTracksCur = cur.newTracks.uniqueCount, uniqueTracksPrev = prev.newTracks.uniqueCount;
@@ -2895,7 +2945,7 @@ function renderReportSubPeriod(ctx){
   const {type, key, cur, curScrobbles} = ctx;
   const subCard = document.getElementById('subPeriodCard');
   if(type==='week'){
-    subCard.style.display = 'none';
+    setVisible(subCard, false);
     destroyChart('subPeriod');
     return;
   }
@@ -2943,8 +2993,7 @@ function renderReportLists(ctx){
 }
 
 function renderReportDowChart(ctx){
-  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  // ---- day of week (cur vs prev) ----
+  const {type, key, prevKey, cur, prev} = ctx;
   // When the report period is a single week, each bar maps to exactly one
   // calendar date (Mon of that week + index). Year/month aggregates span many
   // Mondays/etc., so those bars stay non-clickable.
@@ -2987,68 +3036,56 @@ function renderReportDowChart(ctx){
 }
 
 function renderReportCountry(ctx){
-  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  // ---- artist map (country breakdown) ----
-  if(cur.countryRows && cur.countryRows.length){
-    document.getElementById('reportCountryCard').style.display = 'block';
-    document.getElementById('reportCountryPending').style.display = 'none';
-    renderCountryMap('reportCountryMap', 'report', cur.countryRows, cur.n);
-  } else {
-    document.getElementById('reportCountryCard').style.display = 'none';
-    document.getElementById('reportCountryPending').style.display = TRACK_META ? 'none' : 'block';
-  }
+  const {cur} = ctx;
+  renderCountryBreakdown({
+    cardId:'reportCountryCard', mapId:'reportCountryMap', scope:'report',
+    rows: cur.countryRows, total: cur.n,
+    pendingId:'reportCountryPending', pendingWhenEmpty: TRACK_META ? 'none' : 'block'
+  });
 }
 
 function renderReportCanadian(ctx){
-  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  // ---- Canadian content, this period vs. previous ----
+  const {type, key, cur, prev, curScrobbles} = ctx;
   renderReportCanChart(type, key, curScrobbles);
   if(cur.canadian && cur.canadian.pct!=null){
     const co = document.getElementById('reportCanCallout');
-    co.style.display = 'block';
+    setVisible(co, true);
     const prevBit = (prev.canadian && prev.canadian.pct!=null) ? ` Previous period: <b>${prev.canadian.pct}%</b>.` : '';
     co.innerHTML = `<b>${cur.canadian.pct}%</b> Canadian this period.${prevBit} Chart shows ${CAN_CHART_NOTES[type].callout}.`;
   } else {
-    document.getElementById('reportCanCallout').style.display = 'none';
+    setVisible('reportCanCallout', false);
   }
 }
 
 function renderReportDecade(ctx){
-  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  // ---- decade breakdown ----
-  if(cur.decades && cur.decades.length){
-    document.getElementById('reportDecadeCard').style.display = 'block';
-    destroyChart('decade');
-    CHART_REFS.decade = renderDecadeBarChart('reportDecadeChart', cur.decades, cur.n, goToLibraryByDecade);
-  } else {
-    document.getElementById('reportDecadeCard').style.display = 'none';
-  }
+  const {cur} = ctx;
+  renderDecadeBreakdown('reportDecadeCard', 'reportDecadeChart', 'decade', cur.decades, cur.n);
 }
 
 function renderReportRatioAndFingerprint(ctx){
   const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  {
-    const curCounts = uniqueEntityCounts(curScrobbles);
-    const prevCounts = uniqueEntityCounts(prevScrobbles);
-    const prevLbl = prevKey ? periodLabelShort(type, prevKey) : '';
-    const bounds = periodDateBounds(type, key);
-    const known = knownCatalogCounts(bounds ? bounds.to : null);
-    const prevBounds = prevKey ? periodDateBounds(type, prevKey) : null;
-    const prevKnown = knownCatalogCounts(prevBounds ? prevBounds.to : null);
-    renderMusicRatioChart('reportMusicRatioChart', 'reportMusicRatioStats', 'reportMusicRatio', curCounts, known, prevCounts, prevKnown, prevLbl);
-    const dayCount = periodDayCount(type, key) || 1;
-    const curFp = computeListeningFingerprint(curScrobbles, dayCount, cur.activeDays, bounds);
-    let prevFp = null;
-    if(prevScrobbles.length && prevKey){
-      prevFp = computeListeningFingerprint(prevScrobbles, periodDayCount(type, prevKey) || 1, prev.activeDays, prevBounds);
-    }
-    renderListeningFingerprintChart('reportListeningFingerprintChart', 'reportListeningFingerprint', curFp, prevFp, prevLbl);
+  const prevLabel = prevKey ? periodLabelShort(type, prevKey) : '';
+  const bounds = periodDateBounds(type, key);
+  const prevBounds = prevKey ? periodDateBounds(type, prevKey) : null;
+  const curFingerprint = computeListeningFingerprint(curScrobbles, periodDayCount(type, key) || 1, cur.activeDays, bounds);
+  let prevFingerprint = null;
+  if(prevScrobbles.length && prevKey){
+    prevFingerprint = computeListeningFingerprint(prevScrobbles, periodDayCount(type, prevKey) || 1, prev.activeDays, prevBounds);
   }
+  renderRatioAndFingerprint(REPORT_RATIO_IDS, {
+    counts: uniqueEntityCounts(curScrobbles),
+    known: knownCatalogCounts(bounds ? bounds.to : null),
+    fingerprint: curFingerprint
+  }, {
+    counts: uniqueEntityCounts(prevScrobbles),
+    known: knownCatalogCounts(prevBounds ? prevBounds.to : null),
+    fingerprint: prevFingerprint,
+    label: prevLabel
+  });
 }
 
 function renderReportFacts(ctx){
-  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
-  // ---- quick facts ----
+  const {type, key, prevKey, cur, prev} = ctx;
   const hoursCmp = (cur.totalSeconds!=null && prev.totalSeconds!=null) ? pctChange(cur.totalSeconds, prev.totalSeconds) : null;
   const avgPerDay = Math.round(cur.n/periodDayCount(type,key)*10)/10;
   const prevAvgPerDay = Math.round(prev.n/periodDayCount(type,prevKey)*10)/10;
@@ -3114,7 +3151,7 @@ function clearLibraryDateRange(){
   const preset = document.getElementById('libraryDatePreset');
   if(preset) preset.value = 'all';
   const custom = document.getElementById('libraryDateCustom');
-  if(custom) custom.style.display = 'none';
+  if(custom) setVisible(custom, false);
   const fromEl = document.getElementById('libraryDateFrom');
   const toEl = document.getElementById('libraryDateTo');
   if(fromEl) fromEl.value = '';
@@ -3191,7 +3228,7 @@ function reportPeriodDateBounds(){
   }
   if(type === 'week'){
     const start = new Date(key + 'T00:00:00Z');
-    const end = new Date(start.getTime() + 6 * 86400000);
+    const end = new Date(start.getTime() + 6 * MS_PER_DAY);
     return { from: key, to: ymd(end) };
   }
   return null;
@@ -3209,7 +3246,7 @@ function libraryDateBounds(){
   if(!days || !ENRICHED || !ENRICHED.length) return null;
   const lastStr = ENRICHED[ENRICHED.length-1].dateStr;
   const lastD = new Date(lastStr + 'T00:00:00Z');
-  const fromD = new Date(lastD.getTime() - (days - 1) * 86400000);
+  const fromD = new Date(lastD.getTime() - (days - 1) * MS_PER_DAY);
   return { from: ymd(fromD), to: lastStr };
 }
 
@@ -3227,7 +3264,7 @@ function setLibraryCustomDateRange(fromStr, toStr){
   if(toEl) toEl.value = toStr || '';
 }
 
-function initLibraryTab(){
+function initLibrarySubTabs(){
   document.querySelectorAll('#librarySubNav .seg-btn').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       LIBRARY_STATE.subTab = btn.dataset.subtab;
@@ -3238,7 +3275,9 @@ function initLibraryTab(){
       renderLibraryTab();
     });
   });
+}
 
+function initLibrarySearch(){
   const searchEl = document.getElementById('librarySearch');
   if(searchEl){
     searchEl.addEventListener('input', ()=>{
@@ -3254,7 +3293,10 @@ function initLibraryTab(){
       renderLibraryTab();
     });
   }
+}
 
+// Date preset dropdown plus the custom from/to inputs.
+function initLibraryDateControls(){
   const presetEl = document.getElementById('libraryDatePreset');
   const customWrap = document.getElementById('libraryDateCustom');
   const fromEl = document.getElementById('libraryDateFrom');
@@ -3270,7 +3312,7 @@ function initLibraryTab(){
     presetEl.addEventListener('change', ()=>{
       LIBRARY_STATE.datePreset = presetEl.value;
       if(presetEl.value === 'custom'){
-        if(customWrap) customWrap.style.display = 'flex';
+        if(customWrap) setVisible(customWrap, true, 'flex');
         if(ENRICHED && ENRICHED.length){
           if(fromEl && !fromEl.value) fromEl.value = ENRICHED[0].dateStr;
           if(toEl && !toEl.value) toEl.value = ENRICHED[ENRICHED.length-1].dateStr;
@@ -3278,7 +3320,7 @@ function initLibraryTab(){
           LIBRARY_STATE.dateTo = toEl ? toEl.value : null;
         }
       } else {
-        if(customWrap) customWrap.style.display = 'none';
+        if(customWrap) setVisible(customWrap, false);
         LIBRARY_STATE.dateFrom = null;
         LIBRARY_STATE.dateTo = null;
       }
@@ -3306,6 +3348,12 @@ function initLibraryTab(){
   }
 }
 
+function initLibraryTab(){
+  initLibrarySubTabs();
+  initLibrarySearch();
+  initLibraryDateControls();
+}
+
 function clearLibraryFilter(){
   const keepSub = LIBRARY_STATE.subTab;
   resetLibraryFilters();
@@ -3314,9 +3362,9 @@ function clearLibraryFilter(){
 }
 
 function switchToLibraryTab(){
-  document.getElementById('tab-overview').style.display = 'none';
-  document.getElementById('tab-report').style.display = 'none';
-  document.getElementById('tab-library').style.display = 'block';
+  setVisible('tab-overview', false);
+  setVisible('tab-report', false);
+  setVisible('tab-library', true);
   document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active', b.dataset.tab==='library'));
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -3424,7 +3472,7 @@ function paginateLibraryRows(rows){
 
   const pagerEl = document.getElementById('libraryPagination');
   if(rows.length <= LIBRARY_PAGE_SIZE){
-    pagerEl.style.display = 'none';
+    setVisible(pagerEl, false);
   } else {
     pagerEl.style.display = 'flex';
     const page = LIBRARY_STATE.page;
@@ -3505,7 +3553,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     label: 'artists',
     itemType: 'artist',
     buildRows(scope){
-      return topN(scope, r=>r.artist, Infinity, (k,c)=>({artist:canonicalArtistName(k), count:c}));
+      return topArtistsOf(scope, Infinity);
     },
     // search should also match on an artist's albums/tracks, even though
     // this list only displays the artist name
@@ -3535,10 +3583,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     label: 'albums',
     itemType: 'album',
     buildRows(scope){
-      return topN(scope, r=>albumKey(r), Infinity, (k,c)=>{
-        const d = albumDisplay(k);
-        return { artist: d.artist, album: d.album, key: k, count: c };
-      });
+      return topAlbumsOf(scope, Infinity);
     },
     searchExtras(scope){
       const byKey = {};
@@ -3578,16 +3623,7 @@ const LIBRARY_SUBTAB_CONFIG = {
         const k = trackKey(r.artist, r.track);
         if(!albumByTrack[k] && r.album) albumByTrack[k] = r.album;
       });
-      return topN(scope, r=>trackKey(r.artist, r.track), Infinity, (k,c)=>{
-        const [artist,track] = splitKey(k);
-        const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
-        return {
-          artist: canonicalArtistName(artist),
-          track: canonicalTrackName(artist, track),
-          album: (meta && meta.album) || albumByTrack[k] || '',
-          count: c
-        };
-      });
+      return topTracksOf(scope, Infinity, albumByTrack);
     },
     matchFields: it => [it.track, it.artist, it.album],
     scrobbleTotal: (scope, filtered) => filtered ? scope.length : null,
@@ -3686,7 +3722,7 @@ function syncLibraryControls(){
     presetEl.value = LIBRARY_STATE.datePreset || 'all';
   }
   const customWrap = document.getElementById('libraryDateCustom');
-  if(customWrap) customWrap.style.display = LIBRARY_STATE.datePreset === 'custom' ? 'flex' : 'none';
+  if(customWrap) setVisible(customWrap, LIBRARY_STATE.datePreset === 'custom', 'flex');
   const fromEl = document.getElementById('libraryDateFrom');
   const toEl = document.getElementById('libraryDateTo');
   if(fromEl && LIBRARY_STATE.dateFrom && fromEl.value !== LIBRARY_STATE.dateFrom) fromEl.value = LIBRARY_STATE.dateFrom;
@@ -3803,7 +3839,7 @@ function applyLibraryDrillFilters(scope, bounds){
 function renderLibraryFilterNotice(kind, datePhrase, filterPhrase, q){
   const notice = document.getElementById('libraryFilterNotice');
   if(!(datePhrase || filterPhrase || q)){
-    notice.style.display = 'none';
+    setVisible(notice, false);
     notice.onclick = null;
     return;
   }
@@ -3818,7 +3854,7 @@ function renderLibraryFilterNotice(kind, datePhrase, filterPhrase, q){
       tail.push(`matching <b>${qEsc}</b>`);
     }
   }
-  notice.style.display = 'block';
+  setVisible(notice, true);
   notice.innerHTML = head + (tail.length ? ' ' + tail.join(' ') : '') + ' &nbsp;·&nbsp; click to clear';
   notice.onclick = clearLibraryFilter;
 }
@@ -3843,7 +3879,7 @@ function renderLibraryFilterArt(){
     artEl.innerHTML = artHtml;
     bindArtThumbs(artEl);
   } else {
-    artEl.style.display = 'none';
+    setVisible(artEl, false);
     artEl.innerHTML = '';
   }
 }

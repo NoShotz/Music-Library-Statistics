@@ -20,6 +20,7 @@
     --cream:#f2e8d8;
     --taupe:#a4937f;
     --taupe-dim:#7a6c5c;
+    --taupe-soft:rgba(164,147,127,0.12);
     --sage:#7fae7a;
     --olive-gray:#5a6a5a;
 
@@ -63,6 +64,7 @@
     --color-heatmap-high: var(--ochre);
     --color-heatmap-empty: var(--deep-brown);
 	--color-heatmap-hover: var(--ochre-bright);
+    --color-fingerprint-prev-fill: var(--taupe-soft);
     --color-map-low: var(--umber);
     --color-map-high: var(--ochre);
     --color-map-empty: var(--dark-umber);

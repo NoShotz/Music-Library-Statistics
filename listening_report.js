@@ -74,6 +74,21 @@ function setText(id, text){
   if(el) el.textContent = text;
 }
 
+// Escapes text (artist/album/track names, filter labels) for insertion into
+// innerHTML or a double-quoted attribute. Entities that are already present
+// ("&amp;", "&#39;") are left alone, so a name that arrives HTML-encoded in
+// the data keeps displaying exactly as it always has; only stray &, <, > and
+// " are escaped.
+function esc(v){
+  return String(v == null ? '' : v)
+    .replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#\d+|#[xX][0-9a-fA-F]+);)/g, '&amp;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Records shown in the Overview's and Reports' lists/side stats. Report
+// discovery lists are capped at this many rows.
+const DISCOVERY_LIMIT = 5;
+
 async function boot(){
   // 1. Load the raw, unmodified Last.fm export -- required
   let raw;
@@ -514,7 +529,7 @@ function artFor(itemType, it){
 function artThumbHtml(itemType, it){
   if(!itemType) return '';
   const {folder, name} = artFor(itemType, it);
-  return `<img class="art-thumb" data-art-folder="${folder}" data-art-name="${String(name).replace(/"/g,'&quot;')}">`;
+  return `<img class="art-thumb" data-art-folder="${folder}" data-art-name="${esc(name)}">`;
 }
 // Called after setting a list's innerHTML: wires up each .art-thumb's actual
 // src with a jpg -> png fallback chain, since the art is a mix of both
@@ -614,10 +629,6 @@ function fmtDateTime(ms){
   const hh12 = (hh%12===0?12:hh%12);
   const ampm = hh<12 ? 'AM' : 'PM';
   return `${dateStr}, ${hh12}:${mm} ${ampm}`;
-}
-function fmtHour(h){
-  const hh = (h%12===0?12:h%12);
-  return hh+':00'+(h<12?'am':'pm');
 }
 // Decomposes a duration into days/hours/minutes, or null for no data.
 // Shared by fmtDuration (abbreviated, "3d 4h 12m") and fmtDurationWords
@@ -841,27 +852,82 @@ function renderChartSideStat(elId, groups){
     : `<div class="cs-label">No scrobbles in this period.</div>`;
 }
 
+// ---------- builders shared by the Overview and Report tabs ----------
+// Both tabs show the same kinds of cards, lists and side stats; they differ
+// only in the scope of data (all time vs. one period) and in the extra
+// "vs. previous period" comparisons the Report tab adds. Keeping the markup
+// in one place means the two tabs can't drift apart.
+
+// One stat card. `cmp` ({cls, label}) adds the Report tab's change badge.
+function statCardHtml(title, value, label, cmp){
+  const cmpHtml = cmp ? `<span class="cmp ${cmp.cls}">${cmp.label}</span>` : '';
+  return `<div class="stat-card"><h3 class="stat-title">${title}</h3><div class="stat-val">${value}${cmpHtml}</div><div class="stat-lbl">${label}</div></div>`;
+}
+
+// One quick-fact card. `label` adds the Report tab's "vs ..." line.
+function factCardHtml(title, value, label){
+  const lblHtml = label != null ? `<div class="fact-lbl">${label}</div>` : '';
+  return `<div class="fact"><h3 class="stat-title">${title}</h3><div class="fact-num">${value}</div>${lblHtml}</div>`;
+}
+
+// Side-stat groups for a "busiest day" (a {date, count}) -- formatDate lets
+// the Overview show the full date and the Reports just day/month.
+function busiestDaySideStats(day, formatDate){
+  return day ? [
+    {label:'Busiest day', value: formatDate(day.date)},
+    {label:'Scrobbles on busiest day', value: fmtNum(day.count)}
+  ] : null;
+}
+
+// Side-stat groups for the busiest weekday of a Mon-Sun counts array.
+function busiestWeekdaySideStats(weekdayCounts){
+  const best = busiestWeekday(weekdayCounts);
+  return best.count > 0 ? [
+    {label:'Busiest day', value: WEEKDAY_FULL[best.day]},
+    {label:'Scrobbles in busiest day', value: fmtNum(best.count)}
+  ] : null;
+}
+
+// "12 new artists this period · showing top 5 by plays"
+function discoveryDescText(noun, newCount, listLength){
+  return `${fmtNum(newCount)} new ${noun}${newCount===1?'':'s'} this period` +
+    (listLength > DISCOVERY_LIMIT ? ` · showing top ${DISCOVERY_LIMIT} by plays` : '');
+}
+
+// How each kind of ranked row reads: title, subtitle and optional third line.
+const RANKED_LIST_SPECS = {
+  artist: { main: d=>d.artist,                          sub: ()=>'',       detail: null },
+  track:  { main: d=>d.track,                           sub: d=>d.artist,  detail: d=>d.album ? formatAlbumTitle(d.artist, d.album) : '' },
+  album:  { main: d=>formatAlbumTitle(d.artist, d.album), sub: d=>d.artist, detail: null }
+};
+
 // Shared ranked-list renderer used by both the Overview and Report tabs: a
 // numbered <li> per item with a rank number, art thumbnail, title/subtitle,
-// and a count -- clickable through to the Library tab whenever itemType is
-// given. If emptyMsg is provided and items is empty, shows a single "empty
-// state" row instead (used for the Report tab's discovery lists; the
-// Overview tab's all-time top-5 lists never pass one, since they should
-// never actually be empty).
-// detailFn: optional third line (album on track rows). Always rendered so
-// artist/album/track rows share the same height.
-// totalCount: when given and greater than items.length (i.e. this list was
-// truncated to its top N), appends a "See all N artists/albums/tracks in
-// Library" row -- scoped the same way any other click-to-Library link is
-// (goToLibrary(itemType) with no item -- see below).
-function renderRankedList(elId, items, mainFn, subFn, itemType, emptyMsg, detailFn, totalCount, viewAllKind){
+// and a count -- clickable through to the Library tab. How a row reads comes
+// from RANKED_LIST_SPECS[itemType] ('artist' | 'album' | 'track').
+// opts:
+//   empty        message for a single "empty state" row when items is empty
+//                (used for the Report tab's discovery lists; the Overview's
+//                all-time top-5 lists never pass one, since they should
+//                never actually be empty)
+//   total        full count behind a truncated list; when greater than
+//                items.length, appends a "See all N ... in Library" row --
+//                scoped the same way any other click-to-Library link is
+//                (goToLibrary(itemType) with no item -- see below)
+//   viewAllKind  'discoveries' to make rows/links open the Library's
+//                "newly discovered" view
+// A third line is always rendered so artist/album/track rows share the same
+// height. All names are escaped on the way into the markup.
+function renderRankedList(elId, items, itemType, opts){
+  const {empty, total, viewAllKind} = opts || {};
+  const spec = RANKED_LIST_SPECS[itemType];
   const el = document.getElementById(elId);
-  if(!items.length && emptyMsg){
+  if(!items.length && empty){
     el.innerHTML = `
       <li>
         <span class="rank-num">&nbsp;</span>
         <div class="rank-main">
-          <div class="rank-title" style="color:var(--muted-2);">${emptyMsg}</div>
+          <div class="rank-title" style="color:var(--muted-2);">${empty}</div>
           <div class="rank-sub">&nbsp;</div>
           <div class="rank-detail">&nbsp;</div>
         </div>
@@ -870,38 +936,54 @@ function renderRankedList(elId, items, mainFn, subFn, itemType, emptyMsg, detail
     return;
   }
   const rowsHtml = items.map((it,i)=>{
-    const detail = detailFn ? (detailFn(it) || '') : '';
+    const detail = spec.detail ? (spec.detail(it) || '') : '';
     return `
-      <li${itemType ? ' class="lib-row"' : ''} data-idx="${i}">
+      <li class="lib-row" data-idx="${i}">
         <span class="rank-num">${String(i+1).padStart(2,'0')}</span>
         ${artThumbHtml(itemType, it)}
         <div class="rank-main">
-          <div class="rank-title">${mainFn(it)}</div>
-          <div class="rank-sub">${subFn(it) || '&nbsp;'}</div>
-          <div class="rank-detail">${detail || '&nbsp;'}</div>
+          <div class="rank-title">${esc(spec.main(it))}</div>
+          <div class="rank-sub">${esc(spec.sub(it)) || '&nbsp;'}</div>
+          <div class="rank-detail">${esc(detail) || '&nbsp;'}</div>
         </div>
         <span class="rank-count">${fmtNum(it.count)}</span>
       </li>`;
   }).join('');
   const fromDiscoveries = viewAllKind === 'discoveries';
-  const showViewAll = itemType && totalCount != null && totalCount > items.length;
+  const showViewAll = total != null && total > items.length;
   const viewAllHtml = showViewAll
-    ? `<li class="rank-viewall"><span class="rank-viewall-label">See all ${fmtNum(totalCount)} ${fromDiscoveries?'new ':''}${itemType}s in Library →</span></li>`
+    ? `<li class="rank-viewall"><span class="rank-viewall-label">See all ${fmtNum(total)} ${fromDiscoveries?'new ':''}${itemType}s in Library →</span></li>`
     : '';
   el.innerHTML = rowsHtml + viewAllHtml;
   bindArtThumbs(el);
-  if(itemType){
-    const libOpts = fromDiscoveries ? {discoveries: true} : null;
-    el.querySelectorAll('.lib-row').forEach(row=>{
-      row.addEventListener('click', ()=> goToLibrary(itemType, items[Number(row.dataset.idx)], libOpts));
+  const libOpts = fromDiscoveries ? {discoveries: true} : null;
+  el.querySelectorAll('.lib-row').forEach(row=>{
+    row.addEventListener('click', ()=> goToLibrary(itemType, items[Number(row.dataset.idx)], libOpts));
+  });
+  if(showViewAll){
+    el.querySelector('.rank-viewall').addEventListener('click', ()=>{
+      if(fromDiscoveries) goToLibraryDiscoveries(itemType);
+      else goToLibrary(itemType);
     });
-    if(showViewAll){
-      el.querySelector('.rank-viewall').addEventListener('click', ()=>{
-        if(fromDiscoveries) goToLibraryDiscoveries(itemType);
-        else goToLibrary(itemType);
-      });
-    }
   }
+}
+
+// The artist / track / album trio of ranked lists, used by both tabs.
+//   ids     element id per kind:   {artist, track, album}
+//   lists   items per kind:        {artist: [...], track: [...], album: [...]}
+//   totals  full count per kind (drives the "See all N" row)
+//   opts    {limit, viewAllKind, empty:{artist,track,album}} -- limit slices
+//           each list (Report discoveries)
+function renderTopMusicLists(ids, lists, totals, opts){
+  opts = opts || {};
+  ['artist', 'track', 'album'].forEach(kind=>{
+    const all = lists[kind];
+    renderRankedList(ids[kind], opts.limit ? all.slice(0, opts.limit) : all, kind, {
+      total: totals[kind],
+      empty: opts.empty && opts.empty[kind],
+      viewAllKind: opts.viewAllKind
+    });
+  });
 }
 
 function averageKnownLength(){
@@ -1125,12 +1207,17 @@ function bucketsUpToData(buckets){
   return last ? buckets.filter(b => b <= last) : buckets;
 }
 
+// The seven calendar dates (YYYY-MM-DD, Mon-Sun) of the week starting on weekKey.
+function weekDates(weekKey){
+  const start = new Date(weekKey+'T00:00:00Z');
+  return Array.from({length:7}, (_,i)=> ymd(new Date(start.getTime() + i*86400000)));
+}
+
 // Report tab, Week period: running share through the week (win = 7 days).
 // Each day's value is "% Canadian so far this week", ending on the week total.
 function canadianDailyFor(scrobbles, weekKey){
   if(!COUNTRY_BY_ARTIST) return null;
-  const start = new Date(weekKey+'T00:00:00Z');
-  const days = Array.from({length:7}, (_,i)=>ymd(new Date(start.getTime()+i*86400000)));
+  const days = weekDates(weekKey);
   const live = bucketsUpToData(days);
   return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.dateStr, 7) };
 }
@@ -1498,7 +1585,6 @@ function chartJsExternalTooltip(context){
 // the grid within the container's *actual measured width* as well as its
 // height, then lets the flexbox centering place any leftover space evenly.
 const HEATMAP_ROW_LABEL_WIDTH = 52;
-const HEATMAP_LABEL_ROW_HEIGHT = 16;
 const HEATMAP_GAP = 3;
 const HEATMAP_FIXED_CELL = 26.75; // used when both axes scroll (years x days) -- see scrollXY
 
@@ -1876,7 +1962,7 @@ function renderOverview(){
   });
 }
 
-function paintOverview(DATA){
+function setChartDefaults(){
   Chart.defaults.color = cssColor('--color-chart-ticks');
   Chart.defaults.font.family = "'Work Sans', sans-serif";
   Chart.defaults.font.size = 11.5;
@@ -1889,7 +1975,9 @@ function paintOverview(DATA){
   Chart.defaults.plugins.tooltip.enabled = false;
   Chart.defaults.plugins.tooltip.external = chartJsExternalTooltip;
   Chart.defaults.plugins.tooltip.displayColors = false;
+}
 
+function paintOverviewHero(DATA){
   document.getElementById('heroScrobbles').textContent = fmtNum(DATA.total_scrobbles);
   const years = (DATA.span_days/365.25).toFixed(1);
   document.getElementById('heroSpan').textContent = years + ' years';
@@ -1903,7 +1991,9 @@ function paintOverview(DATA){
     heroHoursEl.textContent = fmtNum(DATA.total_scrobbles);
     if(heroEyebrow) heroEyebrow.textContent = 'scrobbles logged';
   }
+}
 
+function paintOverviewStats(DATA){
   const stats = [
     [fmtNum(DATA.total_scrobbles), 'scrobbles'],
     [fmtNum(DATA.unique_artists), 'artists'],
@@ -1914,7 +2004,7 @@ function paintOverview(DATA){
     stats.push([DATA.can.lifetimePct+'%', 'Canadian']);
   }
   document.getElementById('statGrid').innerHTML = stats.map(s =>
-    `<div class="stat-card"><h3 class="stat-title">${s[1]}</h3><div class="stat-val">${s[0]}</div><div class="stat-lbl">all time</div></div>`
+    statCardHtml(s[1], s[0], 'all time')
   ).join('');
 
   const avgPerDayAll = Math.round(DATA.total_scrobbles/DATA.span_days*10)/10;
@@ -1924,15 +2014,11 @@ function paintOverview(DATA){
     [DATA.longest_streak + ' day' + (DATA.longest_streak===1?'':'s') + ' in a row', 'Longest streak']
   ];
   document.getElementById('factGrid').innerHTML = factsAll.map(f=>
-    `<div class="fact"><h3 class="stat-title">${f[1]}</h3><div class="fact-num">${f[0]}</div></div>`
+    factCardHtml(f[1], f[0])
   ).join('');
+}
 
-  renderHeatmap('yearsHeatmap', buildYearsHeatmap(ENRICHED), {scrollXY:true, dateClickable:true, totalScrobbles: DATA.total_scrobbles});
-  renderChartSideStat('yearsHeatmapBusiest', DATA.busiest_day ? [
-    {label:'Busiest day', value:fmtDateNice(DATA.busiest_day.date)},
-    {label:'Scrobbles on busiest day', value:fmtNum(DATA.busiest_day.count)}
-  ] : null);
-
+function paintOverviewCanadian(DATA){
   // Canadian content by quarter (Overview): trailing 4-quarter pooled share,
   // placed by real quarter spacing (same approach as the Report charts).
   const canSeries = DATA.can && DATA.can.quarterlyCanadian;
@@ -1950,7 +2036,8 @@ function paintOverview(DATA){
       if(qn === 1 && (y - firstYear) % yearStep === 0) tickValues.push(i);
     });
     const ovBounds = canadianXBounds(qRows.map(d=>d.x));
-    buildCanadianLineChart('canChart', null,
+    destroyChart('can');
+    CHART_REFS.can = buildCanadianLineChart('canChart', null,
       qRows.map(d=>d.pct),
       c => {
         const row = qRows[c.dataIndex];
@@ -1967,32 +2054,9 @@ function paintOverview(DATA){
     co.style.display = 'block';
     co.innerHTML = `Lifetime average sits at <b>${DATA.can.lifetimePct}%</b> Canadian. Last 30 days: <b>${DATA.can.recentPct!=null ? DATA.can.recentPct+'%' : '—'}</b>. Chart shows a trailing 4-quarter share.`;
   }
+}
 
-  // Top countries -- replaces the old Canada-only chart
-  if(DATA.country_rows && DATA.country_rows.length){
-    document.getElementById('countryMapCard').style.display = 'block';
-    renderCountryMap('countryMap', 'overview', DATA.country_rows, DATA.total_scrobbles);
-    document.getElementById('countryPendingNotice').style.display = 'none';
-  } else {
-    document.getElementById('countryPendingNotice').style.display = 'block';
-  }
-
-  if(DATA.decade && DATA.decade.length){
-    document.getElementById('decadeChartCard').style.display = 'block';
-    renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
-  }
-
-  {
-    const curCounts = { tracks: DATA.unique_tracks, albums: DATA.unique_albums, artists: DATA.unique_artists };
-    renderMusicRatioChart('musicRatioChart', 'musicRatioStats', 'musicRatio', curCounts, knownCatalogCounts(null), null, null, null);
-    const fp = computeListeningFingerprint(ENRICHED, DATA.span_days || 1, DATA.active_days || 0, null);
-    renderListeningFingerprintChart('listeningFingerprintChart', 'listeningFingerprint', fp, null, null);
-  }
-
-  renderRankedList('artistList', DATA.top_artists, d=>d.artist, d=>'', 'artist', null, null, DATA.unique_artists);
-  renderRankedList('trackList', DATA.top_tracks, d=>d.track, d=>d.artist, 'track', null, d=>d.album ? formatAlbumTitle(d.artist, d.album) : '', DATA.unique_tracks);
-  renderRankedList('albumList', DATA.top_albums, d=>formatAlbumTitle(d.artist, d.album), d=>d.artist, 'album', null, null, DATA.unique_albums);
-
+function paintOverviewCharts(DATA){
   renderListeningClock('hourChart', 'hourChartBusiest', DATA.hour_of_day.map(d=>d.count));
 
   new Chart(document.getElementById('dowChart'), {
@@ -2005,14 +2069,10 @@ function paintOverview(DATA){
       } } },
       scales:{ x:{ grid:{display:false} }, y:{ grid:{color:cssColor('--color-chart-grid')} } } }
   });
-  {
-    const bestDay = busiestWeekday(DATA.day_of_week.map(d=>d.count));
-    renderChartSideStat('dowChartBusiest', bestDay.count>0 ? [
-      {label:'Busiest day', value:WEEKDAY_FULL[bestDay.day]},
-      {label:'Scrobbles in busiest day', value:fmtNum(bestDay.count)}
-    ] : null);
-  }
+  renderChartSideStat('dowChartBusiest', busiestWeekdaySideStats(DATA.day_of_week.map(d=>d.count)));
+}
 
+function paintOverviewDiscoveryChart(DATA){
   const discoveryCanvas = document.getElementById('discoveryChart');
   // datasetIndex 0/1/2 = artists/albums/tracks (same order as the datasets
   // below); index = position along the year axis. Navigates into the Library
@@ -2041,6 +2101,47 @@ function paintOverview(DATA){
       onClick: discoveryLink.onClick,
       onHover: discoveryLink.onHover }
   });
+}
+
+function paintOverview(DATA){
+  setChartDefaults();
+  paintOverviewHero(DATA);
+  paintOverviewStats(DATA);
+
+  renderHeatmap('yearsHeatmap', buildYearsHeatmap(ENRICHED), {scrollXY:true, dateClickable:true, totalScrobbles: DATA.total_scrobbles});
+  renderChartSideStat('yearsHeatmapBusiest', busiestDaySideStats(DATA.busiest_day, fmtDateNice));
+
+  paintOverviewCanadian(DATA);
+
+  // Top countries -- replaces the old Canada-only chart
+  if(DATA.country_rows && DATA.country_rows.length){
+    document.getElementById('countryMapCard').style.display = 'block';
+    renderCountryMap('countryMap', 'overview', DATA.country_rows, DATA.total_scrobbles);
+    document.getElementById('countryPendingNotice').style.display = 'none';
+  } else {
+    document.getElementById('countryPendingNotice').style.display = 'block';
+  }
+
+  if(DATA.decade && DATA.decade.length){
+    document.getElementById('decadeChartCard').style.display = 'block';
+    renderDecadeBarChart('decadeChart', DATA.decade, DATA.total_scrobbles, goToLibraryByDecade);
+  }
+
+  {
+    const curCounts = { tracks: DATA.unique_tracks, albums: DATA.unique_albums, artists: DATA.unique_artists };
+    renderMusicRatioChart('musicRatioChart', 'musicRatioStats', 'musicRatio', curCounts, knownCatalogCounts(null), null, null, null);
+    const fp = computeListeningFingerprint(ENRICHED, DATA.span_days || 1, DATA.active_days || 0, null);
+    renderListeningFingerprintChart('listeningFingerprintChart', 'listeningFingerprint', fp, null, null);
+  }
+
+  renderTopMusicLists(
+    { artist:'artistList', track:'trackList', album:'albumList' },
+    { artist: DATA.top_artists, track: DATA.top_tracks, album: DATA.top_albums },
+    { artist: DATA.unique_artists, track: DATA.unique_tracks, album: DATA.unique_albums }
+  );
+
+  paintOverviewCharts(DATA);
+  paintOverviewDiscoveryChart(DATA);
 }
 
 // ============================================================
@@ -2360,13 +2461,13 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
   const gridColor = cssColor('--color-chart-grid');
   const datasets = [{
     label: prevFp ? 'This period' : 'All time', data: you,
-    borderColor: youColor, backgroundColor: cssColor('--color-accent-soft') || 'rgba(214,162,76,0.25)',
+    borderColor: youColor, backgroundColor: cssColor('--color-accent-soft'),
     pointBackgroundColor: youColor, pointBorderColor: youColor, pointRadius: 3, borderWidth: 2
   }];
   if(prevFp){
     datasets.push({
       label: prevLabel ? 'Previous ('+prevLabel+')' : 'Previous period', data: fingerprintToRadar(prevFp),
-      borderColor: prevColor, backgroundColor: 'rgba(164,147,127,0.12)',
+      borderColor: prevColor, backgroundColor: cssColor('--color-fingerprint-prev-fill'),
       pointBackgroundColor: prevColor, pointBorderColor: prevColor, pointRadius: 3, borderWidth: 1.5, borderDash: [4, 3]
     });
   }
@@ -2492,7 +2593,7 @@ function renderDecadeBarChart(canvasId, rows, total, navigate){
           const lines = [scrobbleLine(c.parsed.x, total)];
           if(row && row.topAlbum){
             const title = formatAlbumTitle(row.topArtist, row.topAlbum);
-            lines.push(row.topArtist ? 'Top album: '+title+' by '+row.topArtist : 'Top album: '+title);
+            lines.push(row.topArtist ? 'Top album: '+esc(title)+' by '+esc(row.topArtist) : 'Top album: '+esc(title));
           }
           return lines;
         },
@@ -2714,7 +2815,7 @@ function bindMapTooltips(containerId, meta, totalScrobbles){
         if(!m) return null;
         return {
           title: m.country,
-          lines: [scrobbleLine(m.count, totalScrobbles), 'Top Artist: '+m.topArtist],
+          lines: [scrobbleLine(m.count, totalScrobbles), 'Top Artist: '+esc(m.topArtist)],
           clickTarget: m.iso ? { iso: m.iso, country: m.country } : null
         };
       },
@@ -2748,6 +2849,21 @@ function renderReport(){
   document.getElementById('reportEmpty').style.display = 'none';
   document.getElementById('reportBody').style.display = 'block';
 
+  const ctx = {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles};
+  renderReportStatGrid(ctx);
+  renderReportSubPeriod(ctx);
+  renderReportLists(ctx);
+  renderReportDowChart(ctx);
+  renderListeningClock('reportHourChart', 'reportHourChartBusiest', cur.hourArr);
+  renderReportCountry(ctx);
+  renderReportCanadian(ctx);
+  renderReportDecade(ctx);
+  renderReportRatioAndFingerprint(ctx);
+  renderReportFacts(ctx);
+}
+
+function renderReportStatGrid(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   // ---- main stat grid ----
   const uniqueArtistsCur = cur.newArtists.uniqueCount, uniqueArtistsPrev = prev.newArtists.uniqueCount;
   const uniqueAlbumsCur = cur.newAlbums.uniqueCount, uniqueAlbumsPrev = prev.newAlbums.uniqueCount;
@@ -2769,61 +2885,65 @@ function renderReport(){
     statCards.push([cur.canadian.pct+'%', 'Canadian', canCmp]);
   }
   document.getElementById('reportStatGrid').innerHTML = statCards.map(s=>`
-    <div class="stat-card"><h3 class="stat-title">${s[1]}</h3><div class="stat-val">${s[0]}<span class="cmp ${s[2].cls}">${s[2].label}</span></div><div class="stat-lbl">vs. ${periodLabel(type,prevKey)}</div></div>
+    ${statCardHtml(s[1], s[0], 'vs. ' + periodLabel(type,prevKey), s[2])}
   `).join('');
+}
 
-  // ---- sub-period view (year: days-of-year heatmap; month: daily bar chart) ----
+// Sub-period view: year reports get a days-of-year heatmap, month reports a
+// daily bar chart, week reports have no sub-period card.
+function renderReportSubPeriod(ctx){
+  const {type, key, cur, curScrobbles} = ctx;
   const subCard = document.getElementById('subPeriodCard');
   if(type==='week'){
     subCard.style.display = 'none';
     destroyChart('subPeriod');
-  } else if(type==='year'){
-    subCard.style.display = '';
-    destroyChart('subPeriod');
-    document.getElementById('subPeriodTitle').textContent = 'Daily Scrobbles';
-    setText('subPeriodDesc', periodLabel(type,key));
-    renderHeatmap('subPeriodHeatmap', buildYearHeatmap(Number(key), curScrobbles), {dateClickable:true, totalScrobbles: cur.n});
-    renderChartSideStat('subPeriodBusiest', cur.busiestDay ? [
-      {label:'Busiest day', value:fmtDayMonth(cur.busiestDay.date)},
-      {label:'Scrobbles on busiest day', value:fmtNum(cur.busiestDay.count)}
-    ] : null);
-  } else {
-    subCard.style.display = '';
-    document.getElementById('subPeriodTitle').textContent = 'Daily Scrobbles';
-    setText('subPeriodDesc', periodLabel(type,key));
-    renderMonthBarChart('subPeriodHeatmap', key, curScrobbles);
-    renderChartSideStat('subPeriodBusiest', cur.busiestDay ? [
-      {label:'Busiest day', value:fmtDayMonth(cur.busiestDay.date)},
-      {label:'Scrobbles on busiest day', value:fmtNum(cur.busiestDay.count)}
-    ] : null);
+    return;
   }
+  subCard.style.display = '';
+  if(type==='year') destroyChart('subPeriod');
+  document.getElementById('subPeriodTitle').textContent = 'Daily Scrobbles';
+  setText('subPeriodDesc', periodLabel(type,key));
+  if(type==='year'){
+    renderHeatmap('subPeriodHeatmap', buildYearHeatmap(Number(key), curScrobbles), {dateClickable:true, totalScrobbles: cur.n});
+  } else {
+    renderMonthBarChart('subPeriodHeatmap', key, curScrobbles);
+  }
+  renderChartSideStat('subPeriodBusiest', busiestDaySideStats(cur.busiestDay, fmtDayMonth));
+}
 
-  // ---- top lists + new stats ----
-  renderRankedList('reportArtistList', cur.topArtists, d=>d.artist, ()=>'', 'artist', null, null, cur.newArtists.uniqueCount);
-  renderRankedList('reportTrackList', cur.topTracks, d=>d.track, d=>d.artist, 'track', null, d=>d.album ? formatAlbumTitle(d.artist, d.album) : '', cur.newTracks.uniqueCount);
-  renderRankedList('reportAlbumList', cur.topAlbums, d=>formatAlbumTitle(d.artist, d.album), d=>d.artist, 'album', null, null, cur.newAlbums.uniqueCount);
+// Top lists, this period's discoveries (new artists/tracks/albums), and the
+// first-scrobble callout.
+function renderReportLists(ctx){
+  const {cur} = ctx;
+  renderTopMusicLists(
+    { artist:'reportArtistList', track:'reportTrackList', album:'reportAlbumList' },
+    { artist: cur.topArtists, track: cur.topTracks, album: cur.topAlbums },
+    { artist: cur.newArtists.uniqueCount, track: cur.newTracks.uniqueCount, album: cur.newAlbums.uniqueCount }
+  );
 
-  // ---- discoveries: full lists of new artists/albums/tracks this period ----
-  const DISCOVERY_LIMIT = 5;
-  renderRankedList('reportNewArtistList', cur.discoveries.artists.slice(0,DISCOVERY_LIMIT), d=>d.artist, ()=>'', 'artist', 'No new artists discovered this period.', null, cur.discoveries.artists.length, 'discoveries');
-  renderRankedList('reportNewTrackList', cur.discoveries.tracks.slice(0,DISCOVERY_LIMIT), d=>d.track, d=>d.artist, 'track', 'No new tracks discovered this period.', d=>d.album ? formatAlbumTitle(d.artist, d.album) : '', cur.discoveries.tracks.length, 'discoveries');
-  renderRankedList('reportNewAlbumList', cur.discoveries.albums.slice(0,DISCOVERY_LIMIT), d=>formatAlbumTitle(d.artist, d.album), d=>d.artist, 'album', 'No new albums discovered this period.', null, cur.discoveries.albums.length, 'discoveries');
-
-  setText('reportNewArtistsDesc',
-    `${fmtNum(cur.newArtists.newCount)} new artist${cur.newArtists.newCount===1?'':'s'} this period` +
-    (cur.discoveries.artists.length>DISCOVERY_LIMIT ? ` · showing top ${DISCOVERY_LIMIT} by plays` : ''));
-  setText('reportNewTracksDesc',
-    `${fmtNum(cur.newTracks.newCount)} new track${cur.newTracks.newCount===1?'':'s'} this period` +
-    (cur.discoveries.tracks.length>DISCOVERY_LIMIT ? ` · showing top ${DISCOVERY_LIMIT} by plays` : ''));
-  setText('reportNewAlbumsDesc',
-    `${fmtNum(cur.newAlbums.newCount)} new album${cur.newAlbums.newCount===1?'':'s'} this period` +
-    (cur.discoveries.albums.length>DISCOVERY_LIMIT ? ` · showing top ${DISCOVERY_LIMIT} by plays` : ''));
+  const disc = cur.discoveries;
+  renderTopMusicLists(
+    { artist:'reportNewArtistList', track:'reportNewTrackList', album:'reportNewAlbumList' },
+    { artist: disc.artists, track: disc.tracks, album: disc.albums },
+    { artist: disc.artists.length, track: disc.tracks.length, album: disc.albums.length },
+    { limit: DISCOVERY_LIMIT, viewAllKind: 'discoveries', empty: {
+      artist: 'No new artists discovered this period.',
+      track:  'No new tracks discovered this period.',
+      album:  'No new albums discovered this period.'
+    } }
+  );
+  setText('reportNewArtistsDesc', discoveryDescText('artist', cur.newArtists.newCount, disc.artists.length));
+  setText('reportNewTracksDesc',  discoveryDescText('track',  cur.newTracks.newCount,  disc.tracks.length));
+  setText('reportNewAlbumsDesc',  discoveryDescText('album',  cur.newAlbums.newCount,  disc.albums.length));
 
   const first = cur.firstScrobble;
   document.getElementById('firstTrackCallout').innerHTML = first
-    ? `First scrobble of this period: <b>${canonicalTrackName(first.artist, first.track)}</b> by <b>${canonicalArtistName(first.artist)}</b> on ${fmtDateNice(first.dateStr)}.`
+    ? `First scrobble of this period: <b>${esc(canonicalTrackName(first.artist, first.track))}</b> by <b>${esc(canonicalArtistName(first.artist))}</b> on ${fmtDateNice(first.dateStr)}.`
     : '';
+}
 
+function renderReportDowChart(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   // ---- day of week (cur vs prev) ----
   // When the report period is a single week, each bar maps to exactly one
   // calendar date (Mon of that week + index). Year/month aggregates span many
@@ -2832,15 +2952,8 @@ function renderReport(){
   destroyChart('dow');
   // One calendar date per weekday bar for the current week and the previous
   // week (prevKey), so both series are clickable into the Library.
-  const datesForWeekKey = (weekKey) => {
-    const start = new Date(weekKey+'T00:00:00Z');
-    return Array.from({length:7}, (_,i)=>{
-      const d = new Date(start.getTime() + i*86400000);
-      return ymd(d);
-    });
-  };
-  const weekDayDates = (type==='week') ? datesForWeekKey(key) : null;
-  const prevWeekDayDates = (type==='week' && prevKey) ? datesForWeekKey(prevKey) : null;
+  const weekDayDates = (type==='week') ? weekDates(key) : null;
+  const prevWeekDayDates = (type==='week' && prevKey) ? weekDates(prevKey) : null;
   const weekClickDates = [weekDayDates, prevWeekDayDates];
   // The single source of truth for "does this bar navigate, and to what
   // date" -- used by the tooltip footer, onClick, and onHover cursor alike,
@@ -2870,17 +2983,11 @@ function renderReport(){
       onHover: dowLink.onHover
     }
   });
-  {
-    const bestDay = busiestWeekday(cur.weekday);
-    renderChartSideStat('reportDowChartBusiest', bestDay.count>0 ? [
-      {label:'Busiest day', value:WEEKDAY_FULL[bestDay.day]},
-      {label:'Scrobbles in busiest day', value:fmtNum(bestDay.count)}
-    ] : null);
-  }
+  renderChartSideStat('reportDowChartBusiest', busiestWeekdaySideStats(cur.weekday));
+}
 
-  // ---- listening clock (cur only) ----
-  renderListeningClock('reportHourChart', 'reportHourChartBusiest', cur.hourArr);
-
+function renderReportCountry(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   // ---- artist map (country breakdown) ----
   if(cur.countryRows && cur.countryRows.length){
     document.getElementById('reportCountryCard').style.display = 'block';
@@ -2890,7 +2997,10 @@ function renderReport(){
     document.getElementById('reportCountryCard').style.display = 'none';
     document.getElementById('reportCountryPending').style.display = TRACK_META ? 'none' : 'block';
   }
+}
 
+function renderReportCanadian(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   // ---- Canadian content, this period vs. previous ----
   renderReportCanChart(type, key, curScrobbles);
   if(cur.canadian && cur.canadian.pct!=null){
@@ -2901,7 +3011,10 @@ function renderReport(){
   } else {
     document.getElementById('reportCanCallout').style.display = 'none';
   }
+}
 
+function renderReportDecade(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   // ---- decade breakdown ----
   if(cur.decades && cur.decades.length){
     document.getElementById('reportDecadeCard').style.display = 'block';
@@ -2910,7 +3023,10 @@ function renderReport(){
   } else {
     document.getElementById('reportDecadeCard').style.display = 'none';
   }
+}
 
+function renderReportRatioAndFingerprint(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   {
     const curCounts = uniqueEntityCounts(curScrobbles);
     const prevCounts = uniqueEntityCounts(prevScrobbles);
@@ -2928,7 +3044,10 @@ function renderReport(){
     }
     renderListeningFingerprintChart('reportListeningFingerprintChart', 'reportListeningFingerprint', curFp, prevFp, prevLbl);
   }
+}
 
+function renderReportFacts(ctx){
+  const {type, key, prevKey, cur, prev, curScrobbles, prevScrobbles} = ctx;
   // ---- quick facts ----
   const hoursCmp = (cur.totalSeconds!=null && prev.totalSeconds!=null) ? pctChange(cur.totalSeconds, prev.totalSeconds) : null;
   const avgPerDay = Math.round(cur.n/periodDayCount(type,key)*10)/10;
@@ -2955,7 +3074,7 @@ function renderReport(){
     ],
   ];
   document.getElementById('reportFactGrid').innerHTML = facts.map(f=>
-    `<div class="fact"><h3 class="stat-title">${f[1]}</h3><div class="fact-num">${f[0]}</div><div class="fact-lbl">${f[2]}</div></div>`
+    factCardHtml(f[1], f[0], f[2])
   ).join('');
 }
 
@@ -3405,7 +3524,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     matchFields: it => [it.artist],
     scrobbleTotal: () => null,
     title: it => it.artist,
-    sub: () => '&nbsp;',
+    sub: () => '',
     count: it => fmtNum(it.count),
     onClick(it){
       LIBRARY_STATE.filterArtist = it.artist;
@@ -3526,9 +3645,9 @@ function renderLibraryRows(scope, q, filtered){
         <span class="rank-num">${String(start+i+1).padStart(3,'0')}</span>
         ${artThumbHtml(cfg.itemType, it)}
         <div class="rank-main">
-          <div class="rank-title">${cfg.title(it)}</div>
-          <div class="rank-sub">${cfg.sub(it) || '&nbsp;'}</div>
-          <div class="rank-detail">${detail || '&nbsp;'}</div>
+          <div class="rank-title">${esc(cfg.title(it))}</div>
+          <div class="rank-sub">${esc(cfg.sub(it)) || '&nbsp;'}</div>
+          <div class="rank-detail">${esc(detail) || '&nbsp;'}</div>
         </div>
         <span class="rank-count">${cfg.count(it)}</span>
       </li>`;
@@ -3649,18 +3768,18 @@ function renderLibraryTab(){
     const na = artistMatchKey(LIBRARY_STATE.filterArtist);
     scope = scope.filter(r => artistMatchKey(r.artist) === na);
     filtered = true;
-    filterParts.push(`by <b>${canonicalArtistName(LIBRARY_STATE.filterArtist)}</b>`);
+    filterParts.push(`by <b>${esc(canonicalArtistName(LIBRARY_STATE.filterArtist))}</b>`);
   }
   if(LIBRARY_STATE.filterAlbumKey && (LIBRARY_STATE.subTab === 'tracks' || LIBRARY_STATE.subTab === 'scrobbles')){
     scope = scope.filter(r=>albumKey(r)===LIBRARY_STATE.filterAlbumKey);
     filtered = true;
-    filterParts.push(`from <b>${LIBRARY_STATE.filterAlbumLabel}</b>`);
+    filterParts.push(`from <b>${esc(LIBRARY_STATE.filterAlbumLabel)}</b>`);
   }
   if(LIBRARY_STATE.filterTrackKey && LIBRARY_STATE.subTab === 'scrobbles'){
     const [fa, ft] = splitKey(LIBRARY_STATE.filterTrackKey);
     const nfa = normArtist(fa), nft = normTrack(ft);
     scope = scope.filter(r=>r.na===nfa && r.nt===nft);
-    filterParts.push(`matching <b>${LIBRARY_STATE.filterTrackLabel}</b>`);
+    filterParts.push(`matching <b>${esc(LIBRARY_STATE.filterTrackLabel)}</b>`);
   }
   const filterPhrase = filterParts.length ? filterParts.join(' ') : null;
 
@@ -3672,7 +3791,7 @@ function renderLibraryTab(){
     const tail = [];
     if(filterPhrase) tail.push(filterPhrase);
     if(q){
-      const qEsc = q.replace(/</g,'&lt;');
+      const qEsc = esc(q);
       if(!(filterPhrase && filterPhrase.toLowerCase().includes(qEsc.toLowerCase()))){
         tail.push(`matching <b>${qEsc}</b>`);
       }

@@ -3667,7 +3667,9 @@ function renderLibraryRows(scope, q, filtered){
   }
 }
 
-function renderLibraryTab(){
+// Keeps the Library tab's controls (sub-tab buttons, search box, date-range
+// inputs) in step with LIBRARY_STATE.
+function syncLibraryControls(){
   document.querySelectorAll('#librarySubNav .seg-btn').forEach(b=>{
     b.classList.toggle('active', b.dataset.subtab===LIBRARY_STATE.subTab);
   });
@@ -3689,76 +3691,89 @@ function renderLibraryTab(){
   const toEl = document.getElementById('libraryDateTo');
   if(fromEl && LIBRARY_STATE.dateFrom && fromEl.value !== LIBRARY_STATE.dateFrom) fromEl.value = LIBRARY_STATE.dateFrom;
   if(toEl && LIBRARY_STATE.dateTo && toEl.value !== LIBRARY_STATE.dateTo) toEl.value = LIBRARY_STATE.dateTo;
+}
 
-  const notice = document.getElementById('libraryFilterNotice');
-  const q = (LIBRARY_STATE.searchQuery || '').trim();
-  // Discoveries: "newly discovered artists/albums/tracks", but for the
-  // scrobbles tab the natural reading is "scrobbles of newly discovered tracks".
-  let kind;
+// What the "Showing ..." notice calls each sub-tab's rows. With the
+// discoveries filter on, the scrobbles tab reads as "scrobbles of newly
+// discovered tracks" rather than "newly discovered scrobbles".
+const LIBRARY_KIND_LABELS = {
+  plain: {
+    artists: 'artists', albums: 'albums', tracks: 'tracks', scrobbles: 'scrobbles of tracks'
+  },
+  discoveries: {
+    artists: 'newly discovered artists', albums: 'newly discovered albums',
+    tracks: 'newly discovered tracks', scrobbles: 'scrobbles of newly discovered tracks'
+  }
+};
+function libraryKindLabel(){
   if(LIBRARY_STATE.filterDiscoveries){
-    kind = LIBRARY_STATE.subTab === 'scrobbles' ? 'scrobbles of newly discovered tracks'
-         : LIBRARY_STATE.subTab === 'artists'  ? 'newly discovered artists'
-         : LIBRARY_STATE.subTab === 'albums'   ? 'newly discovered albums'
-         : LIBRARY_STATE.subTab === 'tracks'   ? 'newly discovered tracks'
-         : 'newly discovered results';
-  } else {
-    kind = {artists:'artists', albums:'albums', tracks:'tracks', scrobbles:'scrobbles of tracks'}[LIBRARY_STATE.subTab] || 'results';
+    return LIBRARY_KIND_LABELS.discoveries[LIBRARY_STATE.subTab] || 'newly discovered results';
   }
+  return LIBRARY_KIND_LABELS.plain[LIBRARY_STATE.subTab] || 'results';
+}
 
-  let scope = ENRICHED, filtered = false;
-
+// Narrows `scope` to the active date range. Returns the narrowed scope, the
+// range's bounds (null when no range is active) and the phrase describing it
+// for the notice (null when there is none).
+function applyLibraryDateFilter(scope){
   const bounds = libraryDateBounds();
-  let datePhrase = null;
-  if(bounds){
-    if(bounds.from) scope = scope.filter(r => r.dateStr >= bounds.from);
-    if(bounds.to) scope = scope.filter(r => r.dateStr <= bounds.to);
-    filtered = true;
-    if(LIBRARY_STATE.datePreset === 'custom'){
-      datePhrase = fmtLibraryDateRangePhrase(bounds.from, bounds.to);
-    } else {
-      const labels = {7:'Last 7 days',30:'Last 30 days',90:'Last 90 days',180:'Last 180 days',365:'Last 365 days'};
-      datePhrase = `in <b>${labels[LIBRARY_STATE.datePreset] || LIBRARY_STATE.datePreset}</b>`;
-    }
+  if(!bounds) return { scope, bounds: null, phrase: null };
+  if(bounds.from) scope = scope.filter(r => r.dateStr >= bounds.from);
+  if(bounds.to) scope = scope.filter(r => r.dateStr <= bounds.to);
+  let phrase;
+  if(LIBRARY_STATE.datePreset === 'custom'){
+    phrase = fmtLibraryDateRangePhrase(bounds.from, bounds.to);
+  } else {
+    const labels = {7:'Last 7 days',30:'Last 30 days',90:'Last 90 days',180:'Last 180 days',365:'Last 365 days'};
+    phrase = `in <b>${labels[LIBRARY_STATE.datePreset] || LIBRARY_STATE.datePreset}</b>`;
   }
+  return { scope, bounds, phrase };
+}
 
-  // Apply every drill-down filter that is valid for the current sub-tab.
-  // Country (from map) applies on every sub-tab; artist → albums/tracks/scrobbles;
-  // album → tracks/scrobbles; track → scrobbles.
-  const filterParts = [];
+// For the discoveries filter: where to find each sub-tab's "first ever
+// scrobbled" record (an index on GLOBAL_FIRST) and how to key a scrobble into
+// it. Tracks and scrobbles share the track index.
+const LIBRARY_FIRST_SEEN = {
+  artists:   { index: 'firstArtist', keyOf: r => r.artist },
+  albums:    { index: 'firstAlbum',  keyOf: r => albumKey(r) },
+  tracks:    { index: 'firstTrack',  keyOf: r => trackKey(r.artist, r.track) },
+  scrobbles: { index: 'firstTrack',  keyOf: r => trackKey(r.artist, r.track) }
+};
+
+// Applies every drill-down filter that is valid for the current sub-tab.
+// Country (from map) applies on every sub-tab; artist → albums/tracks/scrobbles;
+// album → tracks/scrobbles; track → scrobbles. `bounds` is the active date
+// range, which the discoveries filter also needs. Returns the narrowed scope,
+// whether any of these narrowed it, and the phrase describing them for the
+// notice (null when none applied).
+function applyLibraryDrillFilters(scope, bounds){
+  const parts = [];
+  let filtered = false;
+
   if(LIBRARY_STATE.filterCountryIso){
     const iso = LIBRARY_STATE.filterCountryIso;
     scope = scope.filter(r => artistMatchesCountryIso(r.na, iso));
     filtered = true;
     const label = LIBRARY_STATE.filterCountryLabel || iso;
-    filterParts.push(`from <b>${label}</b>`);
+    parts.push(`from <b>${esc(label)}</b>`);
   }
   if(LIBRARY_STATE.filterDecade != null){
     const dec = LIBRARY_STATE.filterDecade;
     scope = scope.filter(r => scrobbleMatchesDecade(r, dec));
     filtered = true;
-    filterParts.push(`from the <b>${dec}s</b>`);
+    parts.push(`from the <b>${dec}s</b>`);
   }
   if(LIBRARY_STATE.filterDiscoveries){
-    const b = bounds;
     const inRange = (dateStr) => {
       if(!dateStr) return false;
-      if(b && b.from && dateStr < b.from) return false;
-      if(b && b.to && dateStr > b.to) return false;
+      if(bounds && bounds.from && dateStr < bounds.from) return false;
+      if(bounds && bounds.to && dateStr > bounds.to) return false;
       return true;
     };
-    if(LIBRARY_STATE.subTab === 'artists'){
+    const spec = LIBRARY_FIRST_SEEN[LIBRARY_STATE.subTab];
+    if(spec){
       scope = scope.filter(r => {
-        const first = GLOBAL_FIRST && GLOBAL_FIRST.firstArtist[r.artist];
-        return first && inRange(first.dateStr);
-      });
-    } else if(LIBRARY_STATE.subTab === 'albums'){
-      scope = scope.filter(r => {
-        const first = GLOBAL_FIRST && GLOBAL_FIRST.firstAlbum[albumKey(r)];
-        return first && inRange(first.dateStr);
-      });
-    } else if(LIBRARY_STATE.subTab === 'tracks' || LIBRARY_STATE.subTab === 'scrobbles'){
-      scope = scope.filter(r => {
-        const first = GLOBAL_FIRST && GLOBAL_FIRST.firstTrack[trackKey(r.artist, r.track)];
+        const first = GLOBAL_FIRST && GLOBAL_FIRST[spec.index][spec.keyOf(r)];
         return first && inRange(first.dateStr);
       });
     }
@@ -3768,65 +3783,85 @@ function renderLibraryTab(){
     const na = artistMatchKey(LIBRARY_STATE.filterArtist);
     scope = scope.filter(r => artistMatchKey(r.artist) === na);
     filtered = true;
-    filterParts.push(`by <b>${esc(canonicalArtistName(LIBRARY_STATE.filterArtist))}</b>`);
+    parts.push(`by <b>${esc(canonicalArtistName(LIBRARY_STATE.filterArtist))}</b>`);
   }
   if(LIBRARY_STATE.filterAlbumKey && (LIBRARY_STATE.subTab === 'tracks' || LIBRARY_STATE.subTab === 'scrobbles')){
     scope = scope.filter(r=>albumKey(r)===LIBRARY_STATE.filterAlbumKey);
     filtered = true;
-    filterParts.push(`from <b>${esc(LIBRARY_STATE.filterAlbumLabel)}</b>`);
+    parts.push(`from <b>${esc(LIBRARY_STATE.filterAlbumLabel)}</b>`);
   }
   if(LIBRARY_STATE.filterTrackKey && LIBRARY_STATE.subTab === 'scrobbles'){
     const [fa, ft] = splitKey(LIBRARY_STATE.filterTrackKey);
     const nfa = normArtist(fa), nft = normTrack(ft);
     scope = scope.filter(r=>r.na===nfa && r.nt===nft);
-    filterParts.push(`matching <b>${esc(LIBRARY_STATE.filterTrackLabel)}</b>`);
+    parts.push(`matching <b>${esc(LIBRARY_STATE.filterTrackLabel)}</b>`);
   }
-  const filterPhrase = filterParts.length ? filterParts.join(' ') : null;
+  return { scope, filtered, phrase: parts.length ? parts.join(' ') : null };
+}
 
-  const hasAny = datePhrase || filterPhrase || q;
-  if(hasAny){
-    // Sub-tab words stay lowercase; only proper nouns are capitalized.
-    let head = `Showing ${kind}`;
-    if(datePhrase) head += ` ${datePhrase}`;
-    const tail = [];
-    if(filterPhrase) tail.push(filterPhrase);
-    if(q){
-      const qEsc = esc(q);
-      if(!(filterPhrase && filterPhrase.toLowerCase().includes(qEsc.toLowerCase()))){
-        tail.push(`matching <b>${qEsc}</b>`);
-      }
-    }
-    notice.style.display = 'block';
-    notice.innerHTML = head + (tail.length ? ' ' + tail.join(' ') : '') + ' &nbsp;·&nbsp; click to clear';
-    notice.onclick = clearLibraryFilter;
-  } else {
+// The "Showing ... · click to clear" banner above the list.
+function renderLibraryFilterNotice(kind, datePhrase, filterPhrase, q){
+  const notice = document.getElementById('libraryFilterNotice');
+  if(!(datePhrase || filterPhrase || q)){
     notice.style.display = 'none';
     notice.onclick = null;
+    return;
   }
+  // Sub-tab words stay lowercase; only proper nouns are capitalized.
+  let head = `Showing ${kind}`;
+  if(datePhrase) head += ` ${datePhrase}`;
+  const tail = [];
+  if(filterPhrase) tail.push(filterPhrase);
+  if(q){
+    const qEsc = esc(q);
+    if(!(filterPhrase && filterPhrase.toLowerCase().includes(qEsc.toLowerCase()))){
+      tail.push(`matching <b>${qEsc}</b>`);
+    }
+  }
+  notice.style.display = 'block';
+  notice.innerHTML = head + (tail.length ? ' ' + tail.join(' ') : '') + ' &nbsp;·&nbsp; click to clear';
+  notice.onclick = clearLibraryFilter;
+}
 
+// The thumbnail beside the banner for the most specific drill-down filter
+// (track, else album, else artist).
+function renderLibraryFilterArt(){
   const artEl = document.getElementById('libraryFilterArt');
-  if(artEl){
-    let artHtml = '';
-    if(LIBRARY_STATE.filterTrackKey){
-      const [fa, ft] = splitKey(LIBRARY_STATE.filterTrackKey);
-      artHtml = artThumbHtml('track', { artist: fa, track: ft });
-    } else if(LIBRARY_STATE.filterAlbumKey){
-      const d = albumDisplay(LIBRARY_STATE.filterAlbumKey);
-      artHtml = artThumbHtml('album', { artist: d.artist, album: d.album });
-    } else if(LIBRARY_STATE.filterArtist){
-      artHtml = artThumbHtml('artist', { artist: LIBRARY_STATE.filterArtist });
-    }
-    if(artHtml){
-      artEl.style.display = 'flex';
-      artEl.innerHTML = artHtml;
-      bindArtThumbs(artEl);
-    } else {
-      artEl.style.display = 'none';
-      artEl.innerHTML = '';
-    }
+  if(!artEl) return;
+  let artHtml = '';
+  if(LIBRARY_STATE.filterTrackKey){
+    const [fa, ft] = splitKey(LIBRARY_STATE.filterTrackKey);
+    artHtml = artThumbHtml('track', { artist: fa, track: ft });
+  } else if(LIBRARY_STATE.filterAlbumKey){
+    const d = albumDisplay(LIBRARY_STATE.filterAlbumKey);
+    artHtml = artThumbHtml('album', { artist: d.artist, album: d.album });
+  } else if(LIBRARY_STATE.filterArtist){
+    artHtml = artThumbHtml('artist', { artist: LIBRARY_STATE.filterArtist });
   }
+  if(artHtml){
+    artEl.style.display = 'flex';
+    artEl.innerHTML = artHtml;
+    bindArtThumbs(artEl);
+  } else {
+    artEl.style.display = 'none';
+    artEl.innerHTML = '';
+  }
+}
 
-  renderLibraryRows(scope, q, filtered);
+function renderLibraryTab(){
+  syncLibraryControls();
+
+  const q = (LIBRARY_STATE.searchQuery || '').trim();
+  const kind = libraryKindLabel();
+
+  // Date range first, then the drill-down filters on top of it.
+  const dated = applyLibraryDateFilter(ENRICHED);
+  const drilled = applyLibraryDrillFilters(dated.scope, dated.bounds);
+  const filtered = !!dated.bounds || drilled.filtered;
+
+  renderLibraryFilterNotice(kind, dated.phrase, drilled.phrase, q);
+  renderLibraryFilterArt();
+  renderLibraryRows(drilled.scope, q, filtered);
 
   if(!LIBRARY_STATE._searchTyping){
     window.scrollTo({ top: 0, behavior: 'smooth' });

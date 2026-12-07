@@ -936,10 +936,12 @@ function renderRatioAndFingerprint(ids, cur, prev){
 // "vs. previous period" comparisons the Report tab adds. Keeping the markup
 // in one place means the two tabs can't drift apart.
 
-// One stat card. `cmp` ({cls, label}) adds the Report tab's change badge.
+// One stat card. `label` (the line under the value) and `cmp` ({cls, label},
+// the Report tab's change badge) are optional.
 function statCardHtml(title, value, label, cmp){
   const cmpHtml = cmp ? `<span class="cmp ${cmp.cls}">${cmp.label}</span>` : '';
-  return `<div class="stat-card"><h3 class="stat-title">${title}</h3><div class="stat-val">${value}${cmpHtml}</div><div class="stat-lbl">${label}</div></div>`;
+  const lblHtml = label != null ? `<div class="stat-lbl">${label}</div>` : '';
+  return `<div class="stat-card"><h3 class="stat-title">${title}</h3><div class="stat-val">${value}${cmpHtml}</div>${lblHtml}</div>`;
 }
 
 // One quick-fact card. `label` adds the Report tab's "vs ..." line.
@@ -2539,10 +2541,6 @@ function renderListeningFingerprintChart(canvasId, chartKey, curFp, prevFp, prev
 }
 
 
-// Tooltip positioner for the Canadian-content charts: anchor the tooltip to
-// the data point itself. The default ('average') also counts the dashed target
-// line's element at the same x, which pulls the tooltip to a spot between the
-// line and the target instead of on the point.
 // x-axis bounds for a real-spacing Canadian chart: the first and last point
 // that actually has data, so the line starts and ends at the plot edges with
 // no empty margin. (A lone point gets a small pad so the axis has a span.)
@@ -2551,6 +2549,10 @@ function canadianXBounds(xs){
   return lo === hi ? { xMin: lo - 0.5, xMax: hi + 0.5 } : { xMin: lo, xMax: hi };
 }
 
+// Tooltip positioner for the Canadian-content charts: anchors the tooltip to
+// the data point itself. The default ('average') also counts the dashed target
+// line's element at the same x, which pulls the tooltip to a spot between the
+// line and the target instead of on the point.
 if(typeof Chart !== 'undefined' && Chart.Tooltip && Chart.Tooltip.positioners){
   Chart.Tooltip.positioners.canadianPoint = function(items){
     const hit = items.find(i => i.datasetIndex === 0) || items[0];
@@ -2571,20 +2573,10 @@ if(typeof Chart !== 'undefined' && Chart.Tooltip && Chart.Tooltip.positioners){
 //            distance instead of looking like consecutive days.
 //   xMin/xMax, xLabelFn  axis bounds and tick label formatter for that axis
 //   xTickValues  optional explicit tick positions (e.g. each January)
-//   - monotone interpolation: smooth, but never overshoots below 0% / above
-//     the real values the way a plain bezier tension does on spiky data
-//   - y-axis floored at 0 so the line can't dip under the axis
-//   - point markers are hidden on every Canadian chart and appear only on
-//     hover, so all periods look the same regardless of how many points
-// Positions the tooltip on the data point itself rather than averaging in
-// the dashed target line's element at the same x.
-if(typeof Chart !== 'undefined' && Chart.Tooltip && Chart.Tooltip.positioners){
-  Chart.Tooltip.positioners.canadianPoint = function(items){
-    const hit = items.find(i => i.datasetIndex === 0) || items[0];
-    return hit ? { x: hit.element.x, y: hit.element.y } : false;
-  };
-}
-
+// Look: monotone interpolation (smooth, but never overshoots below 0% or above
+// the real values the way a plain bezier tension does on spiky data), a
+// y-axis floored at 0, and point markers hidden until hover on every Canadian
+// chart so all periods look the same however many points they have.
 function buildCanadianLineChart(canvasId, labels, pcts, tooltipLabelFn, opts){
   opts = opts || {};
   const line = cssColor('--color-canadian-line');
@@ -3146,12 +3138,24 @@ function clearLibraryDateRange(){
   if(toEl) toEl.value = '';
 }
 
-function resetLibraryFilters(){
-  LIBRARY_STATE.filterArtist = null;
-  LIBRARY_STATE.filterAlbumKey = null;
-  LIBRARY_STATE.filterAlbumLabel = null;
+// The artist → album → track drill-down filters nest, so clearing one level
+// also clears everything below it.
+function clearLibraryTrackFilter(){
   LIBRARY_STATE.filterTrackKey = null;
   LIBRARY_STATE.filterTrackLabel = null;
+}
+function clearLibraryAlbumFilter(){
+  LIBRARY_STATE.filterAlbumKey = null;
+  LIBRARY_STATE.filterAlbumLabel = null;
+  clearLibraryTrackFilter();
+}
+function clearLibraryArtistFilter(){
+  LIBRARY_STATE.filterArtist = null;
+  clearLibraryAlbumFilter();
+}
+
+function resetLibraryFilters(){
+  clearLibraryArtistFilter();
   LIBRARY_STATE.filterCountryIso = null;
   LIBRARY_STATE.filterCountryLabel = null;
   LIBRARY_STATE.filterDecade = null;
@@ -3180,23 +3184,9 @@ function scopeLibraryDateToActiveView(){
 // Drop drill-down filters that don't apply to the given sub-tab.
 // Hierarchy: artists (none) ← albums (artist) ← tracks (artist, album) ← scrobbles (artist, album, track)
 function pruneLibraryFiltersForSubTab(subTab){
-  if(subTab === 'artists'){
-    LIBRARY_STATE.filterArtist = null;
-    LIBRARY_STATE.filterAlbumKey = null;
-    LIBRARY_STATE.filterAlbumLabel = null;
-    LIBRARY_STATE.filterTrackKey = null;
-    LIBRARY_STATE.filterTrackLabel = null;
-  } else if(subTab === 'albums'){
-    LIBRARY_STATE.filterAlbumKey = null;
-    LIBRARY_STATE.filterAlbumLabel = null;
-    LIBRARY_STATE.filterTrackKey = null;
-    LIBRARY_STATE.filterTrackLabel = null;
-    // keep filterArtist
-  } else if(subTab === 'tracks'){
-    LIBRARY_STATE.filterTrackKey = null;
-    LIBRARY_STATE.filterTrackLabel = null;
-    // keep filterArtist, filterAlbumKey
-  }
+  if(subTab === 'artists') clearLibraryArtistFilter();
+  else if(subTab === 'albums') clearLibraryAlbumFilter();      // keeps the artist filter
+  else if(subTab === 'tracks') clearLibraryTrackFilter();      // keeps artist + album filters
   // scrobbles: keep all three
 }
 
@@ -3272,10 +3262,7 @@ function initLibrarySearch(){
       LIBRARY_STATE.searchQuery = searchEl.value;
       // Typing a search on Scrobbles replaces any track drill-down so the
       // callout doesn't end up with "matching X · matching x".
-      if(LIBRARY_STATE.subTab === 'scrobbles'){
-        LIBRARY_STATE.filterTrackKey = null;
-        LIBRARY_STATE.filterTrackLabel = null;
-      }
+      if(LIBRARY_STATE.subTab === 'scrobbles') clearLibraryTrackFilter();
       LIBRARY_STATE.page = 0;
       LIBRARY_STATE._searchTyping = true;
       renderLibraryTab();
@@ -3494,7 +3481,7 @@ function renderLibraryStatGrid(itemLabel, itemCount, extraCards, scrobbleTotal){
   if(extraCards) cards.push(...extraCards);
   if(scrobbleTotal != null) cards.push([fmtNum(scrobbleTotal), 'scrobbles']);
   document.getElementById('libraryStatGrid').innerHTML = cards.map(c=>
-    `<div class="stat-card"><h3 class="stat-title">${c[1]}</h3><div class="stat-val">${c[0]}</div></div>`
+    statCardHtml(c[1], c[0])
   ).join('');
 }
 

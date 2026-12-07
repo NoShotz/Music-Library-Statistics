@@ -130,11 +130,13 @@ async function boot(){
   GLOBAL_FIRST = buildGlobalFirstSeen(ENRICHED);
   PERIOD_INDEXES = buildPeriodIndexes(ENRICHED);
 
-  renderOverview();
+  renderOverviewContent(computeOverviewData());
   initTabs();
   initReportControls();
   renderReport();
-  initLibraryTab();
+  initLibrarySubTabs();
+  initLibrarySearch();
+  initLibraryDateControls();
   renderLibraryTab();
 }
 
@@ -2018,10 +2020,6 @@ function computeOverviewData(){
   };
 }
 
-function renderOverview(){
-  renderOverviewContent(computeOverviewData());
-}
-
 function setChartDefaults(){
   Chart.defaults.color = cssColor('--color-chart-ticks');
   Chart.defaults.font.family = "'Work Sans', sans-serif";
@@ -2906,9 +2904,13 @@ function renderReport(){
   renderReportLists(ctx);
   renderReportDowChart(ctx);
   renderListeningClock('reportHourChart', 'reportHourChartBusiest', cur.hourArr);
-  renderReportCountry(ctx);
+  renderCountryBreakdown({
+    cardId:'reportCountryCard', mapId:'reportCountryMap', scope:'report',
+    rows: cur.countryRows, total: cur.n,
+    pendingId:'reportCountryPending', pendingWhenEmpty: TRACK_META ? 'none' : 'block'
+  });
   renderReportCanadian(ctx);
-  renderReportDecade(ctx);
+  renderDecadeBreakdown('reportDecadeCard', 'reportDecadeChart', 'decade', cur.decades, cur.n);
   renderReportRatioAndFingerprint(ctx);
   renderReportFacts(ctx);
 }
@@ -3035,15 +3037,6 @@ function renderReportDowChart(ctx){
   renderChartSideStat('reportDowChartBusiest', busiestWeekdaySideStats(cur.weekday));
 }
 
-function renderReportCountry(ctx){
-  const {cur} = ctx;
-  renderCountryBreakdown({
-    cardId:'reportCountryCard', mapId:'reportCountryMap', scope:'report',
-    rows: cur.countryRows, total: cur.n,
-    pendingId:'reportCountryPending', pendingWhenEmpty: TRACK_META ? 'none' : 'block'
-  });
-}
-
 function renderReportCanadian(ctx){
   const {type, key, cur, prev, curScrobbles} = ctx;
   renderReportCanChart(type, key, curScrobbles);
@@ -3055,11 +3048,6 @@ function renderReportCanadian(ctx){
   } else {
     setVisible('reportCanCallout', false);
   }
-}
-
-function renderReportDecade(ctx){
-  const {cur} = ctx;
-  renderDecadeBreakdown('reportDecadeCard', 'reportDecadeChart', 'decade', cur.decades, cur.n);
 }
 
 function renderReportRatioAndFingerprint(ctx){
@@ -3346,12 +3334,6 @@ function initLibraryDateControls(){
       renderLibraryTab();
     });
   }
-}
-
-function initLibraryTab(){
-  initLibrarySubTabs();
-  initLibrarySearch();
-  initLibraryDateControls();
 }
 
 function clearLibraryFilter(){

@@ -145,6 +145,7 @@ function buildLibraryLookups(){
   TRACK_META = {};
   ALBUM_RELATED = {};
   ARTIST_ALIAS_TO_CANON = {};
+  ARTIST_NAMES = {};
   if(!LIBRARY || !Array.isArray(LIBRARY.artists)) return;
 
   // aliases[] on an artist (e.g. "Глюкоза" for "Glukoza") links scrobble spellings
@@ -155,6 +156,7 @@ function buildLibraryLookups(){
   LIBRARY.artists.forEach(a=>{
     const canon = a.artist;
     const nameForms = [canon].concat(Array.isArray(a.aliases) ? a.aliases : []);
+    ARTIST_NAMES[canon] = nameForms;
     nameForms.forEach(n=>{
       const nn = normArtist(n);
       if(nn) ARTIST_ALIAS_TO_CANON[nn] = canon;
@@ -173,14 +175,15 @@ function buildLibraryLookups(){
         relatedRaw[baseKey].add(normArtist(other));
       });
       (al.tracks||[]).forEach(t=>{
+        const titleForms = [t.title].concat(Array.isArray(t.aliases) ? t.aliases : []);
         const trackMeta = {
           year: al.year,
           length_sec: parseLength(t.length),
-          album: al.album
+          album: al.album,
+          titles: titleForms
         };
         // Index under every artist name form (so Cyrillic scrobbles hit the same
         // meta) and every track title form (title + aliases[]).
-        const titleForms = [t.title].concat(Array.isArray(t.aliases) ? t.aliases : []);
         nameForms.forEach(n=>{
           titleForms.forEach(title=>{
             TRACK_META[joinKey(normArtist(n), normTrack(title))] = trackMeta;
@@ -235,6 +238,8 @@ function normAlbum(s){
 
 // norm(any known spelling) -> canonical library artist name (from aliases[]).
 let ARTIST_ALIAS_TO_CANON = null;
+// library artist name -> [name, ...aliases], for matching searches on any spelling.
+let ARTIST_NAMES = null;
 function resolveLibraryArtist(artistName){
   if(!ARTIST_ALIAS_TO_CANON || artistName == null) return artistName;
   const canon = ARTIST_ALIAS_TO_CANON[normArtist(artistName)];
@@ -3509,6 +3514,23 @@ function renderLibraryStatGrid(itemLabel, itemCount, extraCards, scrobbleTotal){
   ).join('');
 }
 
+// Names a library search should match for an artist or track: the name as
+// shown or scrobbled plus the library's aliases[], so searching any known
+// spelling ("freebird" or "free bird") finds it on every sub-tab.
+function artistSearchNames(artist){
+  const forms = ARTIST_NAMES && ARTIST_NAMES[resolveLibraryArtist(artist)];
+  return forms ? [artist, ...forms] : [artist];
+}
+function trackSearchNames(artist, track){
+  const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
+  return meta ? [track, ...meta.titles] : [track];
+}
+// Same, for an enriched scrobble (already has its normalized keys).
+function scrobbleTrackNames(r){
+  const meta = TRACK_META && TRACK_META[joinKey(r.na, r.nt)];
+  return meta ? [r.track, ...meta.titles] : [r.track];
+}
+
 function libraryMatchesSearch(q, ...haystacks){
   if(!q) return true;
   const nq = q.toLowerCase().trim();
@@ -3555,14 +3577,14 @@ const LIBRARY_SUBTAB_CONFIG = {
       scope.forEach(r=>{
         if(!byNa[r.na]) byNa[r.na] = {albums: new Set(), tracks: new Set()};
         if(r.album) byNa[r.na].albums.add(r.album);
-        byNa[r.na].tracks.add(r.track);
+        scrobbleTrackNames(r).forEach(t => byNa[r.na].tracks.add(t));
       });
       return it=>{
         const rel = byNa[normArtist(it.artist)];
         return rel ? [...rel.albums, ...rel.tracks] : [];
       };
     },
-    matchFields: it => [it.artist],
+    matchFields: it => artistSearchNames(it.artist),
     scrobbleTotal: () => null,
     title: it => it.artist,
     sub: () => '',
@@ -3583,11 +3605,11 @@ const LIBRARY_SUBTAB_CONFIG = {
       scope.forEach(r=>{
         const k = albumKey(r);
         if(!byKey[k]) byKey[k] = new Set();
-        byKey[k].add(r.track);
+        scrobbleTrackNames(r).forEach(t => byKey[k].add(t));
       });
       return it => byKey[it.key] ? [...byKey[it.key]] : [];
     },
-    matchFields: it => [it.album, it.artist],
+    matchFields: it => [it.album, ...artistSearchNames(it.artist)],
     // Extra stat card(s) beyond the default item-count/scrobbles pair, shown
     // in LIBRARY_STATE.subTab's own stat grid (see renderLibraryStatGrid).
     // Only meaningful once the albums list is scoped to one artist (a mixed
@@ -3618,7 +3640,7 @@ const LIBRARY_SUBTAB_CONFIG = {
       });
       return topTracksOf(scope, Infinity, albumByTrack);
     },
-    matchFields: it => [it.track, it.artist, it.album],
+    matchFields: it => [...trackSearchNames(it.artist, it.track), ...artistSearchNames(it.artist), it.album],
     scrobbleTotal: (scope, filtered) => filtered ? scope.length : null,
     title: it => it.track,
     sub: it => it.artist,
@@ -3637,7 +3659,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     buildRows(scope){
       return scope.slice().sort((a,b)=>b.date-a.date);
     },
-    matchFields: it => [it.track, it.artist, it.album],
+    matchFields: it => [...scrobbleTrackNames(it), ...artistSearchNames(it.artist), it.album],
     scrobbleTotal: () => null,
     title: it => canonicalTrackName(it.artist, it.track),
     sub: it => canonicalArtistName(it.artist),

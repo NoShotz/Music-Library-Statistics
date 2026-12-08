@@ -148,7 +148,9 @@ function buildLibraryLookups(){
   if(!LIBRARY || !Array.isArray(LIBRARY.artists)) return;
 
   // aliases[] on an artist (e.g. "Глюкоза" for "Glukoza") links scrobble spellings
-  // to the library primary name for metadata, art paths, and filters.
+  // to the library primary name for metadata, art paths, and filters. A track
+  // can have aliases[] too (e.g. "Oye Como Va" for "Oye Cómo Va"), so a title
+  // spelled differently on Last.fm still finds its year, length and album.
   const relatedRaw = {}; // normArtist|||normAlbum -> Set of normArtists
   LIBRARY.artists.forEach(a=>{
     const canon = a.artist;
@@ -176,9 +178,13 @@ function buildLibraryLookups(){
           length_sec: parseLength(t.length),
           album: al.album
         };
-        // Index under every name form so Cyrillic scrobbles hit the same meta.
+        // Index under every artist name form (so Cyrillic scrobbles hit the same
+        // meta) and every track title form (title + aliases[]).
+        const titleForms = [t.title].concat(Array.isArray(t.aliases) ? t.aliases : []);
         nameForms.forEach(n=>{
-          TRACK_META[joinKey(normArtist(n), normTrack(t.title))] = trackMeta;
+          titleForms.forEach(title=>{
+            TRACK_META[joinKey(normArtist(n), normTrack(title))] = trackMeta;
+          });
         });
       });
     });
@@ -457,7 +463,8 @@ function findCanonicalTrack(artistName, trackName){
     if(normArtist(artistData.artist) !== na) continue;
     for(const albumData of (artistData.albums || [])){
       for(const t of (albumData.tracks || [])){
-        if(normTrack(t.title) === target) return t.title;
+        const titleForms = [t.title].concat(Array.isArray(t.aliases) ? t.aliases : []);
+        if(titleForms.some(form => normTrack(form) === target)) return t.title;
       }
     }
   }
@@ -1068,7 +1075,9 @@ function renderTopMusicLists(ids, lists, totals, opts){
 
 function averageKnownLength(){
   if(!TRACK_META) return 0;
-  const lens = Object.values(TRACK_META).map(m=>m.length_sec).filter(Boolean);
+  // Each track is indexed under several name/title forms (aliases), all
+  // pointing at one shared meta object, so count each track once.
+  const lens = Array.from(new Set(Object.values(TRACK_META))).map(m=>m.length_sec).filter(Boolean);
   if(!lens.length) return 0;
   return lens.reduce((a,b)=>a+b,0)/lens.length;
 }
@@ -2370,12 +2379,21 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const n = list.length || 1;
   const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
 
-  const artistCounts = {}, albumCounts = {}, trackCounts = {}, countryCounts = {};
+  const artistCounts = {}, albumCounts = {}, trackCounts = {}, countryCounts = {}, yearCounts = {};
+  let yearTotal = 0;
   list.forEach(r=>{
     artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1;
     albumCounts[albumKey(r)] = (albumCounts[albumKey(r)]||0) + 1;
     const tk = trackKey(r.artist, r.track);
     trackCounts[tk] = (trackCounts[tk]||0) + 1;
+
+    // Release year, where the library knows it (same lookup the decade stats use).
+    const meta = TRACK_META && TRACK_META[joinKey(r.na, r.nt)];
+    if(meta && meta.year){
+      const y = Number(meta.year);
+      yearCounts[y] = (yearCounts[y]||0) + 1;
+      yearTotal++;
+    }
 
     const aKey = typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : (typeof normArtist === 'function' ? normArtist(r.artist) : r.artist);
     const raw = (COUNTRY_BY_ARTIST && (COUNTRY_BY_ARTIST[aKey] || COUNTRY_BY_ARTIST[r.artist])) || '';
@@ -2411,12 +2429,18 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     discovery = Math.min(1, uniqueTracks / n);
   }
 
-  const variance = (
-    normalizedEntropy(artistCounts, n) +
-    normalizedEntropy(albumCounts, n) +
-    normalizedEntropy(trackCounts, n) +
+  // Variance: the average of how evenly plays are spread across artists,
+  // albums, tracks and countries -- plus release years when the library knows
+  // them. Scrobbles without a release year are left out of the year signal,
+  // and if none have one (no library file) the axis is just the other four.
+  const spread = [
+    normalizedEntropy(artistCounts, n),
+    normalizedEntropy(albumCounts, n),
+    normalizedEntropy(trackCounts, n),
     normalizedEntropy(countryCounts, countryTotal)
-  ) / 4;
+  ];
+  if(yearTotal > 0) spread.push(normalizedEntropy(yearCounts, yearTotal));
+  const variance = spread.reduce((a, b) => a + b, 0) / spread.length;
 
   // Concentration: average rank-weight of artists played in this period, where
   // rank is global cumulative standings as of the period end. Playing only your

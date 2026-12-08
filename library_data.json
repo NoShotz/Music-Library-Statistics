@@ -3471,6 +3471,7 @@
           "tracks": [
             {
               "title": "Freebird",
+			  "aliases": ["Free Bird"],
               "length": "9:07"
             },
             {
@@ -4654,7 +4655,7 @@
           "year": 1976,
           "tracks": [
             {
-              "title": "Blitzkreig Bop",
+              "title": "Blitzkrieg Bop",
               "length": "2:14"
             }
           ]
@@ -5193,6 +5194,7 @@
           "tracks": [
             {
               "title": "Oye Cómo Va",
+			  "aliases": ["Oye Como Va"],
               "length": "4:18"
             }
           ]

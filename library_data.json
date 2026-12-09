@@ -413,6 +413,10 @@
           "year": 1972,
           "tracks": [
             {
+              "title": "Bad Side Of The Moon",
+              "length": "3:25"
+            },
+            {
               "title": "You Could Have Been A Lady",
               "length": "3:24"
             }
@@ -3602,6 +3606,16 @@
             {
               "title": "Paradise Skies",
               "length": "3:28"
+            }
+          ]
+        },
+        {
+          "album": "Universal Juveniles",
+          "year": 1980,
+          "tracks": [
+            {
+              "title": "Battle Scar",
+              "length": "5:50"
             }
           ]
         }

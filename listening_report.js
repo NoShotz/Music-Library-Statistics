@@ -54,10 +54,9 @@ function cssColorRgb(name){
 let SCROBBLES = null;      // raw scrobbles from lastfm_data.json
 let ENRICHED = null;       // scrobbles + derived local-date fields, sorted ascending
 let LIBRARY = null;        // null until library_data.json loads successfully
-let COUNTRY_BY_ARTIST = null;   // normArtist -> country string ("England; United Kingdom")
 // Alias registries -- see "alias registries" below. Each maps the normalized form
 // of every spelling (title or alias) of a library artist/track/album to one entry.
-let ARTIST_ALIASES = null;      // normArtist(spelling)              -> {title, forms}
+let ARTIST_ALIASES = null;      // normArtist(spelling)              -> {title, forms, country} (country e.g. "England; United Kingdom")
 let TRACK_META = null;          // "normArtist|||normTrack(spelling)" -> {title, forms, year, length_sec, album}
 let ALBUM_ALIASES = null;       // "normArtist|||normAlbum(spelling)" -> {title, forms, year}
 let ALBUM_BY_TITLE = null;      // normAlbum(title) -> album entry from any artist (titles only, first wins)
@@ -146,7 +145,6 @@ async function boot(){
 }
 
 function buildLibraryLookups(){
-  COUNTRY_BY_ARTIST = {};
   TRACK_META = {};
   ALBUM_RELATED = {};
   ALBUM_ALIASES = {};
@@ -163,12 +161,8 @@ function buildLibraryLookups(){
   LIBRARY.artists.forEach(a=>{
     const canon = a.artist;
     const nameForms = aliasForms(canon, a.aliases);
-    registerAlias(ARTIST_ALIASES, [null], normArtist, { title: canon, forms: nameForms });
+    registerAlias(ARTIST_ALIASES, [null], normArtist, { title: canon, forms: nameForms, country: a.artistCountry });
     const na = normArtist(canon); // primary key used for ALBUM_RELATED
-    nameForms.forEach(n=>{
-      const nn = normArtist(n);
-      if(nn) COUNTRY_BY_ARTIST[nn] = a.artistCountry;
-    });
     (a.albums||[]).forEach(al=>{
       const nal = normAlbum(al.album);
       const baseKey = joinKey(na, nal);
@@ -354,6 +348,8 @@ function ymd(d){
   return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0')+'-'+String(d.getUTCDate()).padStart(2,'0');
 }
 function fmtNum(n){ return n.toLocaleString(); }
+// counts[key] += 1, starting a missing key at 0.
+function tally(counts, key){ counts[key] = (counts[key]||0) + 1; }
 // value as a percentage of total, rounded to 1 decimal place, or null if
 // total is falsy/zero. Shared by every stat, chart, and tooltip that shows
 // "X (Y%)" style figures.
@@ -481,7 +477,7 @@ function getArtistTopAlbum(artistName){
     ENRICHED.forEach(r=>{
       const ak = albumKey(r);
       counts[r.na] = counts[r.na] || {};
-      counts[r.na][ak] = (counts[r.na][ak]||0) + 1;
+      tally(counts[r.na], ak);
     });
     Object.keys(counts).forEach(na=>{
       let bestKey = null, bestCount = -1;
@@ -804,7 +800,7 @@ function topTracksOf(scrobbles, n, albumFallback){
 
 function topN(scrobbles, keyFn, n, mapFn){
   const counts = {};
-  scrobbles.forEach(r=>{ const k=keyFn(r); counts[k]=(counts[k]||0)+1; });
+  scrobbles.forEach(r=>{ const k=keyFn(r); tally(counts, k); });
   // Primary: scrobble count desc. Ties: alphabetical by display name
   // (title after ||| for track/album keys, full key for artists).
   return Object.entries(counts).sort((a,b)=>{
@@ -843,7 +839,7 @@ function streakStats(scrobbles){
 
 function busiestDay(scrobbles){
   const counts = {};
-  scrobbles.forEach(r=>{ counts[r.dateStr]=(counts[r.dateStr]||0)+1; });
+  scrobbles.forEach(r=>{ tally(counts, r.dateStr); });
   let best=null;
   Object.entries(counts).forEach(([d,c])=>{ if(!best||c>best[1]) best=[d,c]; });
   return best ? {date:best[0], count:best[1]} : null;
@@ -1143,6 +1139,15 @@ function isoForCountry(name){
   return COUNTRY_NAME_TO_ISO2[name.trim().toLowerCase()] || null;
 }
 
+// True once library_data.json has loaded; the country, decade and hours stats
+// all depend on it.
+function hasLibraryData(){ return !!ARTIST_ALIASES; }
+// The artist's country string for a normalized artist key (artistMatchKey).
+function countryForKey(na){
+  const e = ARTIST_ALIASES && ARTIST_ALIASES[na];
+  return e ? e.country : undefined;
+}
+
 // country of an artist, taken as the first (most specific) semicolon-separated segment
 function primaryCountry(countryStr){
   return countryStr.split(';')[0].trim();
@@ -1150,8 +1155,8 @@ function primaryCountry(countryStr){
 // True when any segment of the artist's country string (semicolon-separated in
 // library_data.json, e.g. "England; United Kingdom") maps to the given ISO2.
 function artistMatchesCountryIso(na, iso){
-  if(!iso || !COUNTRY_BY_ARTIST) return false;
-  const country = COUNTRY_BY_ARTIST[na];
+  if(!iso || !hasLibraryData()) return false;
+  const country = countryForKey(na);
   if(country === undefined || country === null || country === '') return false;
   return String(country).split(';').some(part => isoForCountry(part.trim()) === iso);
 }
@@ -1164,15 +1169,15 @@ const CANADIAN_TARGET_PCT = 35;
 // in library_data.json / has no country on file. Every Canadian-content
 // helper below funnels its per-scrobble country lookup through this.
 function countryOf(r){
-  if(!COUNTRY_BY_ARTIST) return null;
-  const country = COUNTRY_BY_ARTIST[r.na];
+  if(!hasLibraryData()) return null;
+  const country = countryForKey(r.na);
   return country===undefined ? null : country;
 }
 function isCanadian(country){ return /canada/i.test(country); }
 
 // Canadian-content stats for a set of scrobbles -- lifetime %, match rate, etc.
 function canadianStatsFor(scrobbles){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!hasLibraryData()) return null;
   let matched=0, canCount=0;
   scrobbles.forEach(r=>{
     const country = countryOf(r);
@@ -1195,14 +1200,14 @@ function canadianStatsFor(scrobbles){
 // Each row also carries `can` (Canadian scrobbles) alongside `total` so
 // tooltips can show the sample size behind a percentage.
 function canadianBucketsFor(scrobbles, buckets, keyOf){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!hasLibraryData()) return null;
   const totalByBucket = {}, canByBucket = {};
   scrobbles.forEach(r=>{
     const country = countryOf(r);
     if(country===null) return;
     const k = keyOf(r);
-    totalByBucket[k] = (totalByBucket[k]||0)+1;
-    if(isCanadian(country)) canByBucket[k] = (canByBucket[k]||0)+1;
+    tally(totalByBucket, k);
+    if(isCanadian(country)) tally(canByBucket, k);
   });
   return buckets
     .map(k=>{
@@ -1217,7 +1222,7 @@ function canadianBucketsFor(scrobbles, buckets, keyOf){
 // quarters as the buckets. Every quarter from the first to the last scrobble is
 // in `buckets`, so `x` (position in that list) gives the chart real spacing.
 function canadianQuarterlyFor(scrobbles){
-  if(!COUNTRY_BY_ARTIST || !scrobbles.length) return null;
+  if(!hasLibraryData() || !scrobbles.length) return null;
   const quarterKey = r=>{
     const m = Number(String(r.monthKey||'').slice(5,7)) || 1;
     return r.year + '-Q' + Math.ceil(m / 3);
@@ -1284,7 +1289,7 @@ function weekDates(weekKey){
 // Report tab, Week period: running share through the week (win = 7 days).
 // Each day's value is "% Canadian so far this week", ending on the week total.
 function canadianDailyFor(scrobbles, weekKey){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!hasLibraryData()) return null;
   const days = weekDates(weekKey);
   const live = bucketsUpToData(days);
   return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.dateStr, 7) };
@@ -1292,7 +1297,7 @@ function canadianDailyFor(scrobbles, weekKey){
 
 // Report tab, Month period: trailing 7-day pooled share, one point per day.
 function canadianDailyForMonth(scrobbles, monthKey){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!hasLibraryData()) return null;
   const [y,m] = monthKey.split('-').map(Number);
   const days = Array.from({length:daysInMonth(y, m)}, (_,i)=>
     monthKey + '-' + String(i+1).padStart(2,'0')
@@ -1304,7 +1309,7 @@ function canadianDailyForMonth(scrobbles, monthKey){
 // Report tab, Year period: trailing 4-week pooled share, one point per week
 // (Monday-start).
 function canadianWeeklyForYear(scrobbles, year){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!hasLibraryData()) return null;
   const y = Number(year);
   const weeks = [];
   let wd = new Date(mondayOf(y + '-01-01') + 'T00:00:00Z');
@@ -1318,7 +1323,7 @@ function canadianWeeklyForYear(scrobbles, year){
 }
 
 function countryRowsFor(scrobbles){
-  if(!COUNTRY_BY_ARTIST) return null;
+  if(!hasLibraryData()) return null;
   const totals = {}, byArtist = {}, displayName = {};
   scrobbles.forEach(r=>{
     const country = countryOf(r);
@@ -1329,9 +1334,9 @@ function countryRowsFor(scrobbles){
     // "United Kingdom" all collapse into one map region); otherwise fall back
     // to the raw name so unrecognized countries still show up in stats/lists.
     const key = iso || primary;
-    totals[key] = (totals[key]||0)+1;
+    tally(totals, key);
     byArtist[key] = byArtist[key] || {};
-    byArtist[key][r.ca] = (byArtist[key][r.ca]||0)+1;
+    tally(byArtist[key], r.ca);
     displayName[key] = iso ? (ISO2_TO_DISPLAY_NAME[iso] || primary) : primary;
   });
   return Object.keys(totals).map(key=>{
@@ -1351,10 +1356,10 @@ function decadeRowsFor(scrobbles){
     const meta = TRACK_META[joinKey(r.na, r.nt)];
     if(meta && meta.year){
       const dec = Math.floor(meta.year/10)*10;
-      counts[dec] = (counts[dec]||0)+1;
+      tally(counts, dec);
       const ak = albumKey(r);
       byAlbum[dec] = byAlbum[dec] || {};
-      byAlbum[dec][ak] = (byAlbum[dec][ak]||0)+1;
+      tally(byAlbum[dec], ak);
     }
   });
   return Object.keys(counts).map(Number).sort((a,b)=>a-b).map(dec=>{
@@ -1396,7 +1401,7 @@ function computeNew(scrobbles, type, periodType, periodKey){
   const matchVal = periodType==='year' ? Number(periodKey) : periodKey;
 
   const counts = {};
-  scrobbles.forEach(r=>{ const k=keyFn(r); counts[k]=(counts[k]||0)+1; });
+  scrobbles.forEach(r=>{ const k=keyFn(r); tally(counts, k); });
   const uniqueKeys = Object.keys(counts);
   const newKeys = uniqueKeys.filter(k=>{
     const first = firstMap[k];
@@ -1960,7 +1965,7 @@ function computeOverviewData(){
   const uniqueTracks = new Set(s.map(r=>trackKey(r.ca, r.ct))).size;
 
   const yearCounts = {};
-  s.forEach(r=>{ yearCounts[r.year] = (yearCounts[r.year]||0)+1; });
+  s.forEach(r=>{ tally(yearCounts, r.year); });
   const yearly = Object.keys(yearCounts).map(Number).sort((a,b)=>a-b).map(y=>({year:y,count:yearCounts[y]}));
 
   const hourOfDay = all.hourArr.map((count,hour)=>({hour,count}));
@@ -1970,9 +1975,9 @@ function computeOverviewData(){
   // Mirrors the Report tab's Discoveries lists (new artists/albums/tracks),
   // just bucketed by year and rendered as a grouped bar chart instead of lists.
   const discoveryArtistsByYear = {}, discoveryAlbumsByYear = {}, discoveryTracksByYear = {};
-  Object.values(GLOBAL_FIRST.firstArtist).forEach(r=>{ discoveryArtistsByYear[r.year] = (discoveryArtistsByYear[r.year]||0)+1; });
-  Object.values(GLOBAL_FIRST.firstAlbum).forEach(r=>{ discoveryAlbumsByYear[r.year] = (discoveryAlbumsByYear[r.year]||0)+1; });
-  Object.values(GLOBAL_FIRST.firstTrack).forEach(r=>{ discoveryTracksByYear[r.year] = (discoveryTracksByYear[r.year]||0)+1; });
+  Object.values(GLOBAL_FIRST.firstArtist).forEach(r=>{ tally(discoveryArtistsByYear, r.year); });
+  Object.values(GLOBAL_FIRST.firstAlbum).forEach(r=>{ tally(discoveryAlbumsByYear, r.year); });
+  Object.values(GLOBAL_FIRST.firstTrack).forEach(r=>{ tally(discoveryTracksByYear, r.year); });
   // Walk the full continuous year range (not just years that show up in each
   // map) so a year with, say, no brand-new albums still gets a zero-height
   // bar instead of the three series silently drifting out of alignment.
@@ -1988,7 +1993,7 @@ function computeOverviewData(){
   const decade = all.decades ? all.decades.filter(d=>d.count>5) : null;
 
   let canData = null;
-  if(COUNTRY_BY_ARTIST){
+  if(hasLibraryData()){
     const canLifetime = all.canadian;
     const cutoff30 = lastMs - 30*MS_PER_DAY;
     const canRecent = canadianStatsFor(s.filter(r=>r.date>=cutoff30));
@@ -2269,7 +2274,7 @@ function destroyChart(key){
 function uniqueEntityCounts(scrobbles){
   const artists = new Set(), albums = new Set(), tracks = new Set();
   (scrobbles||[]).forEach(r=>{
-    artists.add(typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : r.artist);
+    artists.add(r.na);
     albums.add(albumKey(r));
     tracks.add(trackKey(r.ca, r.ct));
   });
@@ -2342,7 +2347,7 @@ function artistRankWeightsAsOf(asOfDateStr){
   const counts = {};
   (ENRICHED||[]).forEach(r=>{
     if(asOfDateStr && r.dateStr && r.dateStr > asOfDateStr) return;
-    counts[r.ca] = (counts[r.ca]||0) + 1;
+    tally(counts, r.ca);
   });
   const ranked = Object.keys(counts).sort((a,b)=>counts[b]-counts[a]);
   const N = ranked.length;
@@ -2353,65 +2358,66 @@ function artistRankWeightsAsOf(asOfDateStr){
   return weights;
 }
 
+// The listening fingerprint: five axes, each 0..1, each computed by its own
+// helper below. No axis is "the" fingerprint -- it is the five together.
+//   consistency   share of the period's days that had any listening
+//   discovery     share of plays that were a first-ever artist/album/track
+//   variance      how evenly plays spread across artists, albums, tracks,
+//                 countries and release years
+//   concentration how high-ranked (all-time) the artists played are
+//   replay        share of plays that were repeats of a track
 function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const list = s || [];
   const n = list.length || 1;
-  const consistency = spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
+  // Per-track play counts: variance spreads over them, and discovery and
+  // replay both need the number of distinct tracks.
+  const trackCounts = {};
+  list.forEach(r=>tally(trackCounts, trackKey(r.ca, r.ct)));
+  const uniqueTracks = Object.keys(trackCounts).length || 1;
+  return {
+    consistency: fingerprintConsistency(spanDays, activeDays),
+    discovery: fingerprintDiscovery(list, n, uniqueTracks, dateBounds),
+    variance: fingerprintVariance(list, n, trackCounts),
+    concentration: fingerprintConcentration(list, n, dateBounds),
+    replay: fingerprintReplay(n, uniqueTracks)
+  };
+}
 
-  const artistCounts = {}, albumCounts = {}, trackCounts = {}, countryCounts = {}, yearCounts = {};
+// Consistency: the share of days in the period that had any listening.
+function fingerprintConsistency(spanDays, activeDays){
+  return spanDays > 0 ? Math.min(1, activeDays / spanDays) : 0;
+}
+
+// Variance: the average of how evenly plays are spread across artists,
+// albums, tracks and countries -- plus release years when the library knows
+// them. Scrobbles without a release year are left out of the year signal,
+// and if none have one (no library file) the axis is just the other four.
+function fingerprintVariance(list, n, trackCounts){
+  const artistCounts = {}, albumCounts = {}, countryCounts = {}, yearCounts = {};
   let yearTotal = 0;
   list.forEach(r=>{
-    artistCounts[r.ca] = (artistCounts[r.ca]||0) + 1;
-    albumCounts[albumKey(r)] = (albumCounts[albumKey(r)]||0) + 1;
-    const tk = trackKey(r.ca, r.ct);
-    trackCounts[tk] = (trackCounts[tk]||0) + 1;
+    tally(artistCounts, r.ca);
+    tally(albumCounts, albumKey(r));
 
     // Release year, where the library knows it (same lookup the decade stats use).
     const meta = TRACK_META && TRACK_META[joinKey(r.na, r.nt)];
     if(meta && meta.year){
-      const y = Number(meta.year);
-      yearCounts[y] = (yearCounts[y]||0) + 1;
+      tally(yearCounts, Number(meta.year));
       yearTotal++;
     }
 
-    const aKey = typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : (typeof normArtist === 'function' ? normArtist(r.artist) : r.artist);
-    const raw = (COUNTRY_BY_ARTIST && (COUNTRY_BY_ARTIST[aKey] || COUNTRY_BY_ARTIST[r.artist])) || '';
-    if(raw){
-      String(raw).split(';').forEach(part=>{
+    // An artist's country string can list several ("England; United Kingdom").
+    const country = countryOf(r);
+    if(country){
+      String(country).split(';').forEach(part=>{
         const c = part.trim();
-        if(c) countryCounts[c] = (countryCounts[c]||0) + 1;
+        if(c) tally(countryCounts, c);
       });
     } else {
-      countryCounts['Unknown'] = (countryCounts['Unknown']||0) + 1;
+      tally(countryCounts, 'Unknown');
     }
   });
-  const uniqueTracks = Object.keys(trackCounts).length || 1;
   const countryTotal = Object.values(countryCounts).reduce((a,b)=>a+b, 0) || n;
-
-  let discovery;
-  if(dateBounds && GLOBAL_FIRST){
-    const {from, to} = dateBounds;
-    const inBounds = (dateStr) => dateStr && (!from || dateStr >= from) && (!to || dateStr <= to);
-    let discoveryPlays = 0;
-    list.forEach(r=>{
-      const tFirst = GLOBAL_FIRST.firstTrack[trackKey(r.ca, r.ct)];
-      const alFirst = GLOBAL_FIRST.firstAlbum[albumKey(r)];
-      const aFirst = GLOBAL_FIRST.firstArtist[r.ca];
-      if((tFirst && inBounds(tFirst.dateStr)) ||
-         (alFirst && inBounds(alFirst.dateStr)) ||
-         (aFirst && inBounds(aFirst.dateStr))){
-        discoveryPlays++;
-      }
-    });
-    discovery = Math.min(1, discoveryPlays / n);
-  } else {
-    discovery = Math.min(1, uniqueTracks / n);
-  }
-
-  // Variance: the average of how evenly plays are spread across artists,
-  // albums, tracks and countries -- plus release years when the library knows
-  // them. Scrobbles without a release year are left out of the year signal,
-  // and if none have one (no library file) the axis is just the other four.
   const spread = [
     normalizedEntropy(artistCounts, n),
     normalizedEntropy(albumCounts, n),
@@ -2419,19 +2425,43 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     normalizedEntropy(countryCounts, countryTotal)
   ];
   if(yearTotal > 0) spread.push(normalizedEntropy(yearCounts, yearTotal));
-  const variance = spread.reduce((a, b) => a + b, 0) / spread.length;
+  return spread.reduce((a, b) => a + b, 0) / spread.length;
+}
 
-  // Concentration: average rank-weight of artists played in this period, where
-  // rank is global cumulative standings as of the period end. Playing only your
-  // #1 all-time artist → ~100%; only your least-played artists → near 0%.
+// Replay: the share of plays that were repeats of a track already played.
+function fingerprintReplay(n, uniqueTracks){
+  return Math.min(1, Math.max(0, (n - uniqueTracks) / n));
+}
+
+// Discovery: with a period, the share of plays that were the first-ever play
+// of a track, album or artist in that period; without one (all time), the
+// share of plays that are distinct tracks.
+function fingerprintDiscovery(list, n, uniqueTracks, dateBounds){
+  if(!(dateBounds && GLOBAL_FIRST)) return Math.min(1, uniqueTracks / n);
+  const {from, to} = dateBounds;
+  const inBounds = (dateStr) => dateStr && (!from || dateStr >= from) && (!to || dateStr <= to);
+  let discoveryPlays = 0;
+  list.forEach(r=>{
+    const tFirst = GLOBAL_FIRST.firstTrack[trackKey(r.ca, r.ct)];
+    const alFirst = GLOBAL_FIRST.firstAlbum[albumKey(r)];
+    const aFirst = GLOBAL_FIRST.firstArtist[r.ca];
+    if((tFirst && inBounds(tFirst.dateStr)) ||
+       (alFirst && inBounds(alFirst.dateStr)) ||
+       (aFirst && inBounds(aFirst.dateStr))){
+      discoveryPlays++;
+    }
+  });
+  return Math.min(1, discoveryPlays / n);
+}
+
+// Concentration: average rank-weight of artists played in this period, where
+// rank is global cumulative standings as of the period end. Playing only your
+// #1 all-time artist → ~100%; only your least-played artists → near 0%.
+function fingerprintConcentration(list, n, dateBounds){
   const rankWeights = artistRankWeightsAsOf(dateBounds ? dateBounds.to : null);
   let weightSum = 0;
   list.forEach(r=>{ weightSum += rankWeights[r.ca] || 0; });
-  const concentration = Math.min(1, weightSum / n);
-
-  const replay = Math.min(1, Math.max(0, (n - uniqueTracks) / n));
-
-  return { consistency, discovery, variance, concentration, replay };
+  return Math.min(1, weightSum / n);
 }
 
 function fingerprintToRadar(fp){
@@ -2716,7 +2746,7 @@ const CAN_CHART_NOTES = {
 function renderReportCanChart(type, key, curScrobbles){
   const card = document.getElementById('reportCanChartCard');
   destroyChart('reportCan');
-  if(!COUNTRY_BY_ARTIST){ setVisible(card, false); return; }
+  if(!hasLibraryData()){ setVisible(card, false); return; }
 
   const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   const series = type==='year'  ? canadianWeeklyForYear(curScrobbles, key)

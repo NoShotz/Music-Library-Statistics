@@ -56,6 +56,9 @@ let ENRICHED = null;       // scrobbles + derived local-date fields, sorted asce
 let LIBRARY = null;        // null until library_data.json loads successfully
 let COUNTRY_BY_ARTIST = null;   // normArtist -> country string ("England; United Kingdom")
 let TRACK_META = null;          // "normArtist|||normTrack" -> {year, length_sec, album}
+let ALBUM_CANON = null;          // "normArtist|||normAlbumForm" -> library album title (title or any alias)
+let ALBUM_CANON_ANY = null;     // normAlbum(title) -> library album title, any artist (titles only, first wins)
+let ALBUM_FORMS = null;         // "normArtist|||normAlbum(title)" -> [title, ...aliases]
 let ALBUM_RELATED = null;       // "normArtist|||normAlbum" -> sorted unique normArtists sharing the album (self + otherArtists)
 let GLOBAL_FIRST = null;   // {firstArtist, firstAlbum, firstTrack} -> earliest ENRICHED record
 let PERIOD_INDEXES = null; // {year:[...], month:[...], week:[...]} continuous, ascending
@@ -144,6 +147,9 @@ function buildLibraryLookups(){
   COUNTRY_BY_ARTIST = {};
   TRACK_META = {};
   ALBUM_RELATED = {};
+  ALBUM_CANON = {};
+  ALBUM_CANON_ANY = {};
+  ALBUM_FORMS = {};
   ARTIST_ALIAS_TO_CANON = {};
   ARTIST_NAMES = {};
   if(!LIBRARY || !Array.isArray(LIBRARY.artists)) return;
@@ -152,6 +158,7 @@ function buildLibraryLookups(){
   // to the library primary name for metadata, art paths, and filters. A track
   // can have aliases[] too (e.g. "Oye Como Va" for "Oye Cómo Va"), so a title
   // spelled differently on Last.fm still finds its year, length and album.
+  // Albums take aliases[] the same way (e.g. a "(Remastered)" edition title).
   const relatedRaw = {}; // normArtist|||normAlbum -> Set of normArtists
   LIBRARY.artists.forEach(a=>{
     const canon = a.artist;
@@ -169,6 +176,15 @@ function buildLibraryLookups(){
     (a.albums||[]).forEach(al=>{
       const nal = normAlbum(al.album);
       const baseKey = joinKey(na, nal);
+      // Every album title form, under the owner's name forms and any
+      // otherArtists, resolves to the library's primary title.
+      const albumForms = [al.album].concat(Array.isArray(al.aliases) ? al.aliases : []);
+      nameForms.concat(al.otherArtists || []).forEach(n=>{
+        const nn = normArtist(n);
+        albumForms.forEach(form=>{ ALBUM_CANON[joinKey(nn, normAlbum(form))] = al.album; });
+        ALBUM_FORMS[joinKey(nn, nal)] = albumForms;
+      });
+      if(!ALBUM_CANON_ANY[nal]) ALBUM_CANON_ANY[nal] = al.album;
       if(!relatedRaw[baseKey]) relatedRaw[baseKey] = new Set();
       relatedRaw[baseKey].add(na);
       (al.otherArtists||[]).forEach(other=>{
@@ -267,6 +283,15 @@ function canonicalTrackTitle(artist, track){
   return meta ? meta.titles[0] : track;
 }
 
+// The library's primary title for a scrobbled album, resolving aliases. An
+// artist-scoped match wins; otherwise any library album with the same title
+// (titles only -- aliases never leak across artists). Unchanged when unknown.
+function canonicalAlbumTitle(artist, album){
+  if(!ALBUM_CANON || !album) return album;
+  const nal = normAlbum(album);
+  return ALBUM_CANON[joinKey(artistMatchKey(artist), nal)] || ALBUM_CANON_ANY[nal] || album;
+}
+
 // Canonical album identity for aggregation.
 // Ordinary albums: "normArtist|||normAlbum"
 // Soundtrack / multi-artist albums (via otherArtists): "artist1|artist2|...|||normAlbum"
@@ -290,7 +315,7 @@ function albumDisplay(key){
   const artistPart = parts[0] || '';
   const isVarious = artistPart.includes('|');
   const rawArtist = isVarious ? 'Various Artists' : (first ? first.artist : artistPart);
-  const rawAlbum  = first ? first.album : (parts[parts.length-1] || '');
+  const rawAlbum  = first ? (first.cal || first.album) : (parts[parts.length-1] || '');
   // For various-artist keys, pass the first scrobble's artist (if any) so the
   // album can still be found under that participant in library_data.json.
   const lookupArtist = first ? first.artist : rawArtist;
@@ -458,7 +483,8 @@ function findCanonicalAlbum(artistName, albumName){
   for(const artistData of LIBRARY.artists){
     if(normArtist(artistData.artist) !== na) continue;
     for(const albumData of (artistData.albums || [])){
-      if(normAlbum(albumData.album) === target) return albumData.album;
+      const forms = [albumData.album].concat(Array.isArray(albumData.aliases) ? albumData.aliases : []);
+      if(forms.some(f => normAlbum(f) === target)) return albumData.album;
     }
   }
   for(const artistData of LIBRARY.artists){
@@ -494,7 +520,8 @@ function albumYear(artistName, albumName){
     for(const artistData of LIBRARY.artists){
       if(normArtist(artistData.artist) !== na) continue;
       for(const albumData of (artistData.albums || [])){
-        if(normAlbum(albumData.album) === target && albumData.year) return albumData.year;
+        const forms = [albumData.album].concat(Array.isArray(albumData.aliases) ? albumData.aliases : []);
+        if(forms.some(f => normAlbum(f) === target) && albumData.year) return albumData.year;
       }
     }
   }
@@ -722,14 +749,15 @@ function enrich(scrobbles){
     // artist/track everywhere things are grouped, counted or looked up.
     const ca = resolveLibraryArtist(r.artist);
     const ct = canonicalTrackTitle(r.artist, r.track);
+    const cal = canonicalAlbumTitle(r.artist, r.album);
     return {
       artist: r.artist, track: r.track, album: r.album, date: r.date,
-      ca, ct,
+      ca, ct, cal,
       dateStr, year, monthKey, weekStart: mondayOf(dateStr),
       hour: ld.getUTCHours(), dowSun0: ld.getUTCDay(),
       // artistMatchKey collapses aliases (Глюкоза → Glukoza) so albumKey,
       // country, and library filters agree with library_data.json.
-      na: artistMatchKey(r.artist), nt: normTrack(ct), nal: normAlbum(r.album)
+      na: artistMatchKey(r.artist), nt: normTrack(ct), nal: normAlbum(cal)
     };
   }).sort((a,b)=>a.date-b.date);
 }
@@ -3539,6 +3567,22 @@ function trackSearchNames(artist, track){
   const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
   return meta ? [track, ...meta.titles] : [track];
 }
+// Album equivalents: the displayed/scrobbled title plus the library's aliases[].
+function albumSearchNames(artist, album){
+  const forms = ALBUM_FORMS && ALBUM_FORMS[joinKey(artistMatchKey(artist), normAlbum(album))];
+  return forms ? [album, ...forms] : [album];
+}
+// For an album row, which knows its album key (works for soundtrack albums too).
+function albumRowSearchNames(it){
+  const parts = splitKey(it.key);
+  const firstNa = (parts[0] || '').split('|')[0];
+  const forms = ALBUM_FORMS && ALBUM_FORMS[joinKey(firstNa, parts[parts.length-1])];
+  return forms ? [it.album, ...forms] : [it.album];
+}
+function scrobbleAlbumNames(r){
+  const forms = ALBUM_FORMS && ALBUM_FORMS[joinKey(r.na, r.nal)];
+  return forms ? [r.album, ...forms] : [r.album];
+}
 // Same, for an enriched scrobble (already has its normalized keys).
 function scrobbleTrackNames(r){
   const meta = TRACK_META && TRACK_META[joinKey(r.na, r.nt)];
@@ -3590,7 +3634,7 @@ const LIBRARY_SUBTAB_CONFIG = {
       const byNa = {};
       scope.forEach(r=>{
         if(!byNa[r.na]) byNa[r.na] = {albums: new Set(), tracks: new Set()};
-        if(r.album) byNa[r.na].albums.add(r.album);
+        scrobbleAlbumNames(r).forEach(a => { if(a) byNa[r.na].albums.add(a); });
         scrobbleTrackNames(r).forEach(t => byNa[r.na].tracks.add(t));
       });
       return it=>{
@@ -3623,7 +3667,7 @@ const LIBRARY_SUBTAB_CONFIG = {
       });
       return it => byKey[it.key] ? [...byKey[it.key]] : [];
     },
-    matchFields: it => [it.album, ...artistSearchNames(it.artist)],
+    matchFields: it => [...albumRowSearchNames(it), ...artistSearchNames(it.artist)],
     // Extra stat card(s) beyond the default item-count/scrobbles pair, shown
     // in LIBRARY_STATE.subTab's own stat grid (see renderLibraryStatGrid).
     // Only meaningful once the albums list is scoped to one artist (a mixed
@@ -3650,11 +3694,11 @@ const LIBRARY_SUBTAB_CONFIG = {
       const albumByTrack = {};
       scope.forEach(r=>{
         const k = trackKey(r.ca, r.ct);
-        if(!albumByTrack[k] && r.album) albumByTrack[k] = r.album;
+        if(!albumByTrack[k] && r.cal) albumByTrack[k] = r.cal;
       });
       return topTracksOf(scope, Infinity, albumByTrack);
     },
-    matchFields: it => [...trackSearchNames(it.artist, it.track), ...artistSearchNames(it.artist), it.album],
+    matchFields: it => [...trackSearchNames(it.artist, it.track), ...artistSearchNames(it.artist), ...albumSearchNames(it.artist, it.album)],
     scrobbleTotal: (scope, filtered) => filtered ? scope.length : null,
     title: it => it.track,
     sub: it => it.artist,
@@ -3673,7 +3717,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     buildRows(scope){
       return scope.slice().sort((a,b)=>b.date-a.date);
     },
-    matchFields: it => [...scrobbleTrackNames(it), ...artistSearchNames(it.artist), it.album],
+    matchFields: it => [...scrobbleTrackNames(it), ...artistSearchNames(it.artist), ...scrobbleAlbumNames(it)],
     scrobbleTotal: () => null,
     title: it => canonicalTrackName(it.artist, it.track),
     sub: it => canonicalArtistName(it.artist),

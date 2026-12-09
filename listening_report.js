@@ -260,6 +260,13 @@ function splitKey(key){ return key.split('|||'); }
 function trackKey(artist, track){ return joinKey(artist, track); }
 function normTrackKey(artist, track){ return joinKey(normArtist(artist), normTrack(track)); }
 
+// The library's primary title for a scrobbled track, resolving aliases and
+// case/punctuation variants. Unchanged when the library doesn't know the track.
+function canonicalTrackTitle(artist, track){
+  const meta = TRACK_META && TRACK_META[joinKey(artistMatchKey(artist), normTrack(track))];
+  return meta ? meta.titles[0] : track;
+}
+
 // Canonical album identity for aggregation.
 // Ordinary albums: "normArtist|||normAlbum"
 // Soundtrack / multi-artist albums (via otherArtists): "artist1|artist2|...|||normAlbum"
@@ -446,7 +453,7 @@ function findCanonicalArtist(artistName){
 // two different artists sharing a track title is common and not "the same"
 // track, so a track match always stays scoped to its artist.
 function findCanonicalAlbum(artistName, albumName){
-  const na = normArtist(artistName);
+  const na = artistMatchKey(artistName);
   const target = normAlbum(albumName);
   for(const artistData of LIBRARY.artists){
     if(normArtist(artistData.artist) !== na) continue;
@@ -462,7 +469,7 @@ function findCanonicalAlbum(artistName, albumName){
   return albumName;
 }
 function findCanonicalTrack(artistName, trackName){
-  const na = normArtist(artistName);
+  const na = artistMatchKey(artistName);
   const target = normTrack(trackName);
   for(const artistData of LIBRARY.artists){
     if(normArtist(artistData.artist) !== na) continue;
@@ -482,7 +489,7 @@ function canonicalTrackName(artistName, trackName){ return canonicalName('track'
 function albumYear(artistName, albumName){
   if(!LIBRARY || !Array.isArray(LIBRARY.artists) || !albumName) return null;
   const target = normAlbum(albumName);
-  const na = artistName ? normArtist(artistName) : null;
+  const na = artistName ? artistMatchKey(artistName) : null;
   if(na){
     for(const artistData of LIBRARY.artists){
       if(normArtist(artistData.artist) !== na) continue;
@@ -523,7 +530,7 @@ function getArtistTopAlbum(artistName){
       if(bestKey) ARTIST_TOP_ALBUM_CACHE[na] = albumDisplay(bestKey); // {artist, album}
     });
   }
-  return ARTIST_TOP_ALBUM_CACHE[normArtist(artistName)] || null;
+  return ARTIST_TOP_ALBUM_CACHE[artistMatchKey(artistName)] || null;
 }
 
 // Which folder/name to use for a given row type. Album rows use the album's
@@ -709,13 +716,20 @@ function enrich(scrobbles){
     const year = ld.getUTCFullYear();
     const month = ld.getUTCMonth()+1;
     const monthKey = year+'-'+String(month).padStart(2,'0');
+    // `artist`/`track` stay exactly as scrobbled (search matches on them). `ca`/`ct`
+    // are the same artist and track under the library's primary names, so a
+    // scrobble spelled with an alias (Глюкоза, "Free Bird") counts as the same
+    // artist/track everywhere things are grouped, counted or looked up.
+    const ca = resolveLibraryArtist(r.artist);
+    const ct = canonicalTrackTitle(r.artist, r.track);
     return {
       artist: r.artist, track: r.track, album: r.album, date: r.date,
+      ca, ct,
       dateStr, year, monthKey, weekStart: mondayOf(dateStr),
       hour: ld.getUTCHours(), dowSun0: ld.getUTCDay(),
       // artistMatchKey collapses aliases (Глюкоза → Glukoza) so albumKey,
       // country, and library filters agree with library_data.json.
-      na: artistMatchKey(r.artist), nt: normTrack(r.track), nal: normAlbum(r.album)
+      na: artistMatchKey(r.artist), nt: normTrack(ct), nal: normAlbum(r.album)
     };
   }).sort((a,b)=>a.date-b.date);
 }
@@ -723,11 +737,11 @@ function enrich(scrobbles){
 function buildGlobalFirstSeen(enriched){
   const firstArtist={}, firstAlbum={}, firstTrack={};
   enriched.forEach(r=>{
-    if(!(r.artist in firstArtist)) firstArtist[r.artist]=r;
+    if(!(r.ca in firstArtist)) firstArtist[r.ca]=r;
     // albumKey collapses casing variants and multi-artist soundtracks
     const aKey = albumKey(r);
     if(!(aKey in firstAlbum)) firstAlbum[aKey]=r;
-    const tKey = trackKey(r.artist, r.track);
+    const tKey = trackKey(r.ca, r.ct);
     if(!(tKey in firstTrack)) firstTrack[tKey]=r;
   });
   return {firstArtist, firstAlbum, firstTrack};
@@ -805,7 +819,7 @@ function prevPeriodKey(type, key){
 // ---------- shared aggregation building blocks ----------
 // Row shapes for the "top" lists, shared by the Overview, Reports and Library.
 function topArtistsOf(scrobbles, n){
-  return topN(scrobbles, r=>r.artist, n, (k,c)=>({artist:canonicalArtistName(k), count:c}));
+  return topN(scrobbles, r=>r.ca, n, (k,c)=>({artist:canonicalArtistName(k), count:c}));
 }
 function topAlbumsOf(scrobbles, n){
   return topN(scrobbles, r=>albumKey(r), n, (k,c)=>{
@@ -816,7 +830,7 @@ function topAlbumsOf(scrobbles, n){
 // albumFallback: optional {trackKey: album}, used when the library has no
 // album on file for a track.
 function topTracksOf(scrobbles, n, albumFallback){
-  return topN(scrobbles, r=>trackKey(r.artist, r.track), n, (k,c)=>{
+  return topN(scrobbles, r=>trackKey(r.ca, r.ct), n, (k,c)=>{
     const [artist, track] = splitKey(k);
     const meta = TRACK_META && TRACK_META[normTrackKey(artist, track)];
     return {
@@ -1357,7 +1371,7 @@ function countryRowsFor(scrobbles){
     const key = iso || primary;
     totals[key] = (totals[key]||0)+1;
     byArtist[key] = byArtist[key] || {};
-    byArtist[key][r.artist] = (byArtist[key][r.artist]||0)+1;
+    byArtist[key][r.ca] = (byArtist[key][r.ca]||0)+1;
     displayName[key] = iso ? (ISO2_TO_DISPLAY_NAME[iso] || primary) : primary;
   });
   return Object.keys(totals).map(key=>{
@@ -1415,9 +1429,9 @@ function computeNew(scrobbles, type, periodType, periodKey){
   const firstMap = type==='artist' ? GLOBAL_FIRST.firstArtist
                   : type==='album'  ? GLOBAL_FIRST.firstAlbum
                   : GLOBAL_FIRST.firstTrack;
-  const keyFn = type==='artist' ? r=>r.artist
+  const keyFn = type==='artist' ? r=>r.ca
               : type==='album'  ? r=>albumKey(r)
-              : r=>trackKey(r.artist, r.track);
+              : r=>trackKey(r.ca, r.ct);
   const fieldName = periodType==='year' ? 'year' : periodType==='month' ? 'monthKey' : 'weekStart';
   const matchVal = periodType==='year' ? Number(periodKey) : periodKey;
 
@@ -1981,9 +1995,9 @@ function computeOverviewData(){
 
   // Unique counts. Artists are matched on the raw name here, as the Overview
   // has always done.
-  const uniqueArtists = new Set(s.map(r=>r.artist)).size;
+  const uniqueArtists = new Set(s.map(r=>r.ca)).size;
   const uniqueAlbums = new Set(s.map(r=>albumKey(r))).size;
-  const uniqueTracks = new Set(s.map(r=>trackKey(r.artist, r.track))).size;
+  const uniqueTracks = new Set(s.map(r=>trackKey(r.ca, r.ct))).size;
 
   const yearCounts = {};
   s.forEach(r=>{ yearCounts[r.year] = (yearCounts[r.year]||0)+1; });
@@ -2297,7 +2311,7 @@ function uniqueEntityCounts(scrobbles){
   (scrobbles||[]).forEach(r=>{
     artists.add(typeof artistMatchKey === 'function' ? artistMatchKey(r.artist) : r.artist);
     albums.add(albumKey(r));
-    tracks.add(trackKey(r.artist, r.track));
+    tracks.add(trackKey(r.ca, r.ct));
   });
   return { tracks: tracks.size, albums: albums.size, artists: artists.size };
 }
@@ -2368,7 +2382,7 @@ function artistRankWeightsAsOf(asOfDateStr){
   const counts = {};
   (ENRICHED||[]).forEach(r=>{
     if(asOfDateStr && r.dateStr && r.dateStr > asOfDateStr) return;
-    counts[r.artist] = (counts[r.artist]||0) + 1;
+    counts[r.ca] = (counts[r.ca]||0) + 1;
   });
   const ranked = Object.keys(counts).sort((a,b)=>counts[b]-counts[a]);
   const N = ranked.length;
@@ -2387,9 +2401,9 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   const artistCounts = {}, albumCounts = {}, trackCounts = {}, countryCounts = {}, yearCounts = {};
   let yearTotal = 0;
   list.forEach(r=>{
-    artistCounts[r.artist] = (artistCounts[r.artist]||0) + 1;
+    artistCounts[r.ca] = (artistCounts[r.ca]||0) + 1;
     albumCounts[albumKey(r)] = (albumCounts[albumKey(r)]||0) + 1;
-    const tk = trackKey(r.artist, r.track);
+    const tk = trackKey(r.ca, r.ct);
     trackCounts[tk] = (trackCounts[tk]||0) + 1;
 
     // Release year, where the library knows it (same lookup the decade stats use).
@@ -2420,9 +2434,9 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
     const inBounds = (dateStr) => dateStr && (!from || dateStr >= from) && (!to || dateStr <= to);
     let discoveryPlays = 0;
     list.forEach(r=>{
-      const tFirst = GLOBAL_FIRST.firstTrack[trackKey(r.artist, r.track)];
+      const tFirst = GLOBAL_FIRST.firstTrack[trackKey(r.ca, r.ct)];
       const alFirst = GLOBAL_FIRST.firstAlbum[albumKey(r)];
-      const aFirst = GLOBAL_FIRST.firstArtist[r.artist];
+      const aFirst = GLOBAL_FIRST.firstArtist[r.ca];
       if((tFirst && inBounds(tFirst.dateStr)) ||
          (alFirst && inBounds(alFirst.dateStr)) ||
          (aFirst && inBounds(aFirst.dateStr))){
@@ -2452,7 +2466,7 @@ function computeListeningFingerprint(s, spanDays, activeDays, dateBounds){
   // #1 all-time artist → ~100%; only your least-played artists → near 0%.
   const rankWeights = artistRankWeightsAsOf(dateBounds ? dateBounds.to : null);
   let weightSum = 0;
-  list.forEach(r=>{ weightSum += rankWeights[r.artist] || 0; });
+  list.forEach(r=>{ weightSum += rankWeights[r.ca] || 0; });
   const concentration = Math.min(1, weightSum / n);
 
   const replay = Math.min(1, Math.max(0, (n - uniqueTracks) / n));
@@ -3580,7 +3594,7 @@ const LIBRARY_SUBTAB_CONFIG = {
         scrobbleTrackNames(r).forEach(t => byNa[r.na].tracks.add(t));
       });
       return it=>{
-        const rel = byNa[normArtist(it.artist)];
+        const rel = byNa[artistMatchKey(it.artist)];
         return rel ? [...rel.albums, ...rel.tracks] : [];
       };
     },
@@ -3616,7 +3630,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     // list of albums from many artists has no single "how many tracks" to show).
     extraStats(scope){
       if(!LIBRARY_STATE.filterArtist) return null;
-      const trackCount = new Set(scope.map(r=>trackKey(r.artist, r.track))).size;
+      const trackCount = new Set(scope.map(r=>trackKey(r.ca, r.ct))).size;
       return [[fmtNum(trackCount), 'tracks']];
     },
     scrobbleTotal: (scope, filtered) => filtered ? scope.length : null,
@@ -3635,7 +3649,7 @@ const LIBRARY_SUBTAB_CONFIG = {
     buildRows(scope){
       const albumByTrack = {};
       scope.forEach(r=>{
-        const k = trackKey(r.artist, r.track);
+        const k = trackKey(r.ca, r.ct);
         if(!albumByTrack[k] && r.album) albumByTrack[k] = r.album;
       });
       return topTracksOf(scope, Infinity, albumByTrack);
@@ -3785,10 +3799,10 @@ function applyLibraryDateFilter(scope){
 // scrobbled" record (an index on GLOBAL_FIRST) and how to key a scrobble into
 // it. Tracks and scrobbles share the track index.
 const LIBRARY_FIRST_SEEN = {
-  artists:   { index: 'firstArtist', keyOf: r => r.artist },
+  artists:   { index: 'firstArtist', keyOf: r => r.ca },
   albums:    { index: 'firstAlbum',  keyOf: r => albumKey(r) },
-  tracks:    { index: 'firstTrack',  keyOf: r => trackKey(r.artist, r.track) },
-  scrobbles: { index: 'firstTrack',  keyOf: r => trackKey(r.artist, r.track) }
+  tracks:    { index: 'firstTrack',  keyOf: r => trackKey(r.ca, r.ct) },
+  scrobbles: { index: 'firstTrack',  keyOf: r => trackKey(r.ca, r.ct) }
 };
 
 // Applies every drill-down filter that is valid for the current sub-tab.
@@ -3843,7 +3857,7 @@ function applyLibraryDrillFilters(scope, bounds){
   }
   if(LIBRARY_STATE.filterTrackKey && LIBRARY_STATE.subTab === 'scrobbles'){
     const [fa, ft] = splitKey(LIBRARY_STATE.filterTrackKey);
-    const nfa = normArtist(fa), nft = normTrack(ft);
+    const nfa = artistMatchKey(fa), nft = normTrack(canonicalTrackTitle(fa, ft));
     scope = scope.filter(r=>r.na===nfa && r.nt===nft);
     parts.push(`matching <b>${esc(LIBRARY_STATE.filterTrackLabel)}</b>`);
   }

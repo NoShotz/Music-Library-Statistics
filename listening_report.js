@@ -344,8 +344,12 @@ function albumDisplay(key){
 function localDate(ms){
   return new Date(ms + utcOffsetHoursAt(ms)*3600*1000);
 }
+function pad2(n){ return String(n).padStart(2, '0'); }
+// "2026-03" and "2026-03-07" style keys used for months and days throughout.
+function monthKeyFor(year, month){ return year + '-' + pad2(month); }
+function dayKeyFor(monthKey, day){ return monthKey + '-' + pad2(day); }
 function ymd(d){
-  return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0')+'-'+String(d.getUTCDate()).padStart(2,'0');
+  return dayKeyFor(monthKeyFor(d.getUTCFullYear(), d.getUTCMonth()+1), d.getUTCDate());
 }
 function fmtNum(n){ return n.toLocaleString(); }
 // counts[key] += 1, starting a missing key at 0.
@@ -353,6 +357,8 @@ function tally(counts, key){ counts[key] = (counts[key]||0) + 1; }
 // value as a percentage of total, rounded to 1 decimal place, or null if
 // total is falsy/zero. Shared by every stat, chart, and tooltip that shows
 // "X (Y%)" style figures.
+// Rounds to one decimal place.
+function round1(x){ return Math.round(x * 10) / 10; }
 function pct1(value, total){
   return total ? Math.round(value/total*1000)/10 : null;
 }
@@ -610,7 +616,7 @@ function fmtDateTime(ms){
   const ld = localDate(ms);
   const dateStr = ld.toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric', timeZone:'UTC'});
   const hh = ld.getUTCHours();
-  const mm = String(ld.getUTCMinutes()).padStart(2,'0');
+  const mm = pad2(ld.getUTCMinutes());
   const hh12 = (hh%12===0?12:hh%12);
   const ampm = hh<12 ? 'AM' : 'PM';
   return `${dateStr}, ${hh12}:${mm} ${ampm}`;
@@ -670,7 +676,7 @@ function enrich(scrobbles){
     const dateStr = ymd(ld);
     const year = ld.getUTCFullYear();
     const month = ld.getUTCMonth()+1;
-    const monthKey = year+'-'+String(month).padStart(2,'0');
+    const monthKey = monthKeyFor(year, month);
     // `artist`/`track` stay exactly as scrobbled (search matches on them). `ca`/`ct`
     // are the same artist and track under the library's primary names, so a
     // scrobble spelled with an alias (Глюкоза, "Free Bird") counts as the same
@@ -713,7 +719,7 @@ function buildPeriodIndexes(enriched){
   let [my,mm] = enriched[0].monthKey.split('-').map(Number);
   const [ly,lm] = enriched[enriched.length-1].monthKey.split('-').map(Number);
   while(my<ly || (my===ly && mm<=lm)){
-    allMonths.push(my+'-'+String(mm).padStart(2,'0'));
+    allMonths.push(monthKeyFor(my, mm));
     mm++; if(mm>12){ mm=1; my++; }
   }
 
@@ -765,7 +771,7 @@ function prevPeriodKey(type, key){
   if(type==='month'){
     let [y,m] = key.split('-').map(Number);
     m--; if(m<1){ m=12; y--; }
-    return y+'-'+String(m).padStart(2,'0');
+    return monthKeyFor(y, m);
   }
   const d = new Date(key+'T00:00:00Z');
   d.setUTCDate(d.getUTCDate()-7);
@@ -858,6 +864,7 @@ function busiestWeekday(weekdayArr){
   return {day:bi, count:weekdayArr[bi]};
 }
 const WEEKDAY_FULL = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+const WEEKDAY_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
 // Shared side panel used next to the listening clock and weekly-scrobbles
 // charts: stacked "label caption above bold value" groups (e.g. "Busiest hour"
@@ -906,8 +913,7 @@ const REPORT_RATIO_IDS = {
 // {counts, known, fingerprint[, label]}; prev is null when there is nothing
 // to compare against (the Overview).
 function renderRatioAndFingerprint(ids, cur, prev){
-  renderMusicRatioChart(ids.ratioCanvas, ids.ratioStats, ids.ratioKey, cur.counts, cur.known,
-    prev ? prev.counts : null, prev ? prev.known : null, prev ? prev.label : null);
+  renderMusicRatioChart(ids.ratioCanvas, ids.ratioStats, ids.ratioKey, cur, prev);
   renderListeningFingerprintChart(ids.fingerprintCanvas, ids.fingerprintKey, cur.fingerprint,
     prev ? prev.fingerprint : null, prev ? prev.label : null);
 }
@@ -1001,7 +1007,7 @@ function renderRankedList(elId, items, itemType, opts){
     const detail = spec.detail ? (spec.detail(it) || '') : '';
     return `
       <li class="lib-row" data-idx="${i}">
-        <span class="rank-num">${String(i+1).padStart(2,'0')}</span>
+        <span class="rank-num">${pad2(i+1)}</span>
         ${artThumbHtml(itemType, it)}
         <div class="rank-main">
           <div class="rank-title">${esc(spec.main(it))}</div>
@@ -1300,7 +1306,7 @@ function canadianDailyForMonth(scrobbles, monthKey){
   if(!hasLibraryData()) return null;
   const [y,m] = monthKey.split('-').map(Number);
   const days = Array.from({length:daysInMonth(y, m)}, (_,i)=>
-    monthKey + '-' + String(i+1).padStart(2,'0')
+    dayKeyFor(monthKey, i+1)
   );
   const live = bucketsUpToData(days);
   return { buckets: live, rows: canadianRollingFor(scrobbles, live, r => r.dateStr, 7) };
@@ -1488,7 +1494,7 @@ function buildYearHeatmap(year, scrobbles){
     const row = [], metaRow = [], dateRow = [];
     for(let d=1; d<=31; d++){
       if(d<=dim){
-        const iso = year+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+        const iso = dayKeyFor(monthKeyFor(year, m), d);
         row.push(0);
         metaRow.push(fmtDateNice(iso));
         dateRow.push(iso);
@@ -1541,12 +1547,15 @@ function buildYearsHeatmap(scrobbles){
   return { rowLabels: years.map(String), colLabels, matrix, cellMeta, cellDate };
 }
 
-function heatmapColor(t){
-  const low = cssColorRgb('--color-heatmap-low');
-  const high = cssColorRgb('--color-heatmap-high');
+// Blends between the colors of two CSS variables (t = 0..1) as a #rrggbb string.
+function lerpCssColor(lowVar, highVar, t){
+  const low = cssColorRgb(lowVar);
+  const high = cssColorRgb(highVar);
   const c = low.map((lo,i)=>Math.round(lo + (high[i]-lo)*t));
   return '#' + c.map(v=>v.toString(16).padStart(2,'0')).join('');
 }
+
+function heatmapColor(t){ return lerpCssColor('--color-heatmap-low', '--color-heatmap-high', t); }
 
 // Shared tooltip element reused by every hover surface on the site: heatmap
 // cells, the listening clock, the country map (via bindMapTooltips), and
@@ -1917,7 +1926,7 @@ function renderListeningClock(containerId, statElId, hourCounts){
 // percentage-point difference between two already-percentage values (e.g. 32% -> 38% is "+6.0pp")
 function ppChange(curPct, prevPct){
   if(prevPct==null || curPct==null) return {label:'—', cls:''};
-  const diff = Math.round((curPct-prevPct)*10)/10;
+  const diff = round1(curPct-prevPct);
   const sign = diff>0 ? '+' : '';
   return {label: sign+diff+'%', cls: diff>0?'up':(diff<0?'down':'')};
 }
@@ -1969,8 +1978,7 @@ function computeOverviewData(){
   const yearly = Object.keys(yearCounts).map(Number).sort((a,b)=>a-b).map(y=>({year:y,count:yearCounts[y]}));
 
   const hourOfDay = all.hourArr.map((count,hour)=>({hour,count}));
-  const dowOrder = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-  const dayOfWeek = dowOrder.map((d,i)=>({day:d, count:all.weekday[i]}));
+  const dayOfWeek = WEEKDAY_FULL.map((d,i)=>({day:d, count:all.weekday[i]}));
 
   // Mirrors the Report tab's Discoveries lists (new artists/albums/tracks),
   // just bucketed by year and rendered as a grouped bar chart instead of lists.
@@ -1989,7 +1997,7 @@ function computeOverviewData(){
   }));
 
   const totalSeconds = all.totalSeconds;
-  const totalHours = totalSeconds != null ? Math.round(totalSeconds/3600*10)/10 : null;
+  const totalHours = totalSeconds != null ? round1(totalSeconds/3600) : null;
   const decade = all.decades ? all.decades.filter(d=>d.count>5) : null;
 
   let canData = null;
@@ -2060,7 +2068,7 @@ function renderOverviewStats(DATA){
     statCardHtml(s[1], s[0], 'all time')
   ).join('');
 
-  const avgPerDayAll = Math.round(DATA.total_scrobbles/DATA.span_days*10)/10;
+  const avgPerDayAll = round1(DATA.total_scrobbles/DATA.span_days);
   const factsAll = [
     [fmtDurationWords(DATA.total_seconds), 'Listening time'],
     [avgPerDayAll + ' /day', 'Average scrobbles'],
@@ -2302,12 +2310,12 @@ function periodDateBounds(type, key){
   if(type==='month'){
     const [y,m] = key.split('-').map(Number);
     const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    return { from: key+'-01', to: key+'-'+String(last).padStart(2,'0') };
+    return { from: key+'-01', to: dayKeyFor(key, last) };
   }
   if(type==='week'){
     const endMs = Date.parse(key+'T00:00:00Z') + 6*MS_PER_DAY;
     const end = new Date(endMs);
-    const to = end.getUTCFullYear()+'-'+String(end.getUTCMonth()+1).padStart(2,'0')+'-'+String(end.getUTCDate()).padStart(2,'0');
+    const to = ymd(end);
     return { from: key, to };
   }
   return null;
@@ -2469,7 +2477,14 @@ function fingerprintToRadar(fp){
     .map(v => Math.round(v * 1000) / 10);
 }
 
-function renderMusicRatioChart(canvasId, statsId, chartKey, curCounts, known, prevCounts, prevKnown, prevLabel){
+// `cur` is {counts, known}; `prev` is {counts, known, label}, or null when
+// there is nothing to compare against. counts = distinct tracks/albums/artists
+// played; known = how many the library lists.
+function renderMusicRatioChart(canvasId, statsId, chartKey, cur, prev){
+  const curCounts = cur.counts, known = cur.known;
+  const prevCounts = prev ? prev.counts : null;
+  const prevKnown = prev ? prev.known : null;
+  const prevLabel = prev ? prev.label : null;
   destroyChart(chartKey);
   const canvas = document.getElementById(canvasId);
   if(!canvas) return;
@@ -2698,7 +2713,7 @@ function renderMonthBarChart(containerId, monthKey, scrobbles){
   // Each bar is one calendar day → Library scrobbles for that day.
   const subPeriodCanvas = document.getElementById('subPeriodBarChart');
   const subPeriodLink = libraryLink(subPeriodCanvas, {
-    resolveTarget: (di, i) => monthKey + '-' + String(i+1).padStart(2,'0'),
+    resolveTarget: (di, i) => dayKeyFor(monthKey, i+1),
     navigate: goToLibraryScrobblesByDate
   });
   CHART_REFS.subPeriod = new Chart(subPeriodCanvas, {
@@ -2748,7 +2763,6 @@ function renderReportCanChart(type, key, curScrobbles){
   destroyChart('reportCan');
   if(!hasLibraryData()){ setVisible(card, false); return; }
 
-  const dayNames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   const series = type==='year'  ? canadianWeeklyForYear(curScrobbles, key)
                : type==='month' ? canadianDailyForMonth(curScrobbles, key)
                :                  canadianDailyFor(curScrobbles, key);
@@ -2759,7 +2773,7 @@ function renderReportCanChart(type, key, curScrobbles){
   const bucketLabel = i => {
     const b = buckets[i];
     if(!b) return '';
-    if(type==='week') return dayNames[(new Date(b+'T00:00:00Z').getUTCDay() + 6) % 7];
+    if(type==='week') return WEEKDAY_SHORT[(new Date(b+'T00:00:00Z').getUTCDay() + 6) % 7];
     return fmtDayMonth(b);
   };
   const note = CAN_CHART_NOTES[type].tip;
@@ -2775,7 +2789,7 @@ function renderReportCanChart(type, key, curScrobbles){
       const row = rows[items[0].dataIndex];
       const b = row.key;
       return type==='year' ? 'Week of ' + fmtDayMonth(b)
-           : type==='week' ? dayNames[(new Date(b+'T00:00:00Z').getUTCDay() + 6) % 7] + ' ' + fmtDayMonth(b)
+           : type==='week' ? WEEKDAY_SHORT[(new Date(b+'T00:00:00Z').getUTCDay() + 6) % 7] + ' ' + fmtDayMonth(b)
            : fmtDayMonth(b);
     }
   });
@@ -2786,12 +2800,7 @@ function renderReportCanChart(type, key, curScrobbles){
 // normalizeFunction) ----
 const MAP_BUCKET_COUNT = 10;
 
-function lerpColor(t){
-  const low = cssColorRgb('--color-map-low');
-  const high = cssColorRgb('--color-map-high');
-  const c = low.map((lo,i)=>Math.round(lo + (high[i]-lo)*t));
-  return '#' + c.map(v=>v.toString(16).padStart(2,'0')).join('');
-}
+function lerpColor(t){ return lerpCssColor('--color-map-low', '--color-map-high', t); }
 
 // Renders a hoverable world map into #containerId, keyed on ISO2 country codes.
 // countryRows: [{country, iso, count, topArtist, topArtistCount}], from countryRowsFor().
@@ -3024,7 +3033,6 @@ function renderReportDowChart(ctx){
   // When the report period is a single week, each bar maps to exactly one
   // calendar date (Mon of that week + index). Year/month aggregates span many
   // Mondays/etc., so those bars stay non-clickable.
-  const dowLabels = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
   destroyChart('dow');
   // One calendar date per weekday bar for the current week and the previous
   // week (prevKey), so both series are clickable into the Library.
@@ -3045,7 +3053,7 @@ function renderReportDowChart(ctx){
   const dowLink = libraryLink(dowCanvas, {resolveTarget: weekBarDate, navigate: goToLibraryScrobblesByDate});
   CHART_REFS.dow = new Chart(dowCanvas, {
     type:'bar',
-    data:{ labels: dowLabels, datasets:[
+    data:{ labels: WEEKDAY_SHORT, datasets:[
       { label: periodLabel(type,key), data: cur.weekday, backgroundColor:cssColor('--color-weekly-scrobble-bars'), borderRadius:2, barPercentage:0.6 },
       { label: periodLabel(type,prevKey), data: prev.weekday, backgroundColor:cssColor('--color-weekly-scrobble-bars-prev'), borderRadius:2, barPercentage:0.6 }
     ]},
@@ -3100,8 +3108,8 @@ function renderReportRatioAndFingerprint(ctx){
 function renderReportFacts(ctx){
   const {type, key, prevKey, cur, prev} = ctx;
   const hoursCmp = (cur.totalSeconds!=null && prev.totalSeconds!=null) ? pctChange(cur.totalSeconds, prev.totalSeconds) : null;
-  const avgPerDay = Math.round(cur.n/periodDayCount(type,key)*10)/10;
-  const prevAvgPerDay = Math.round(prev.n/periodDayCount(type,prevKey)*10)/10;
+  const avgPerDay = round1(cur.n/periodDayCount(type,key));
+  const prevAvgPerDay = round1(prev.n/periodDayCount(type,prevKey));
   const avgCmp = pctChange(avgPerDay, prevAvgPerDay);
   const streakCmp = absChange(cur.longestStreak, prev.longestStreak);
   const prevLabel = periodLabel(type, prevKey);
@@ -3234,7 +3242,7 @@ function reportPeriodDateBounds(){
     const lastDay = daysInMonth(y, m);
     return {
       from: key + '-01',
-      to: key + '-' + String(lastDay).padStart(2, '0')
+      to: dayKeyFor(key, lastDay)
     };
   }
   if(type === 'week'){

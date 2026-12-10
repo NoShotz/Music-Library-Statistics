@@ -314,10 +314,14 @@ function normTrackKey(artist, track){ return joinKey(normArtist(artist), normTra
 // Soundtrack / multi-artist albums (via otherArtists): "artist1|artist2|...|||normAlbum"
 // so all contributing artists collapse to one album entity.
 function albumKey(r){
-  const base = joinKey(r.na, r.nal);
+  return albumKeyFor(r.na, r.nal);
+}
+// The same key from a normalized artist and album (also used for library entries).
+function albumKeyFor(na, nal){
+  const base = joinKey(na, nal);
   const related = ALBUM_RELATED && ALBUM_RELATED[base];
   if(related && related.length > 1){
-    return joinKey(related.join('|'), r.nal);
+    return joinKey(related.join('|'), nal);
   }
   return base;
 }
@@ -3991,16 +3995,21 @@ function computeLibraryHealth(){
 
   // ---- problems inside library_data.json itself
   const artistOwners = {};
-  const noYear = [], noLength = [], noCountry = [], dupAlbums = [], dupTracks = [];
-  let albumCount = 0, trackCount = 0;
+  const noLength = [], noCountry = [], dupAlbums = [], dupTracks = [];
+  // An album credited to several artists (otherArtists) is listed under each of
+  // them in the file, but it is one album: group the entries by album key.
+  const albums = {};
+  let trackCount = 0;
   LIBRARY.artists.forEach(a=>{
     new Set(aliasForms(a.artist, a.aliases).map(normArtist).filter(Boolean)).forEach(k => push(artistOwners, k, a.artist));
     if(!a.artistCountry) noCountry.push({ text: a.artist });
     const albumOwners = {}, trackOwners = {};
     (a.albums || []).forEach(al=>{
-      albumCount++;
+      const rec = albums[albumKeyFor(normArtist(a.artist), normAlbum(al.album))]
+        || (albums[albumKeyFor(normArtist(a.artist), normAlbum(al.album))] = { title: al.album, artists: [], noYear: [] });
+      rec.artists.push(a.artist);
+      if(!Number(al.year)) rec.noYear.push(a.artist);
       new Set(aliasForms(al.album, al.aliases).map(normAlbum).filter(Boolean)).forEach(k => push(albumOwners, k, al.album));
-      if(!Number(al.year)) noYear.push({ text: `${a.artist} – ${al.album}` });
       (al.tracks || []).forEach(t=>{
         trackCount++;
         new Set(aliasForms(t.title, t.aliases).map(normTrack).filter(Boolean)).forEach(k => push(trackOwners, k, { title: t.title, album: al.album }));
@@ -4012,6 +4021,12 @@ function computeLibraryHealth(){
       sub: 'on ' + Array.from(new Set(v.map(x => x.album))).join(' and ') }));
   });
   const dupArtists = dupes(artistOwners).map(v => ({ text: v.join(' / ') }));
+  const noYear = Object.values(albums).filter(rec => rec.noYear.length).map(rec => {
+    const people = Array.from(new Set(rec.artists));
+    return people.length > 1
+      ? { text: `Various Artists – ${rec.title}`, sub: `no year in the entries for ${Array.from(new Set(rec.noYear)).join(', ')}` }
+      : { text: `${people[0]} – ${rec.title}` };
+  });
 
   const sections = [];
   const add = (group, id, title, hint, items) => { if(items.length) sections.push({ group, id, title, hint, items }); };
@@ -4026,7 +4041,7 @@ function computeLibraryHealth(){
   add('file', 'noCountry', 'Artists with no country', 'Countries feed the artist map and Canadian content.', noCountry);
   return {
     total: sections.reduce((n, s) => n + s.items.length, 0), sections, scrobbles: ENRICHED.length,
-    counts: { artists: LIBRARY.artists.length, albums: albumCount, tracks: trackCount }
+    counts: { artists: LIBRARY.artists.length, albums: Object.keys(albums).length, tracks: trackCount }
   };
 }
 

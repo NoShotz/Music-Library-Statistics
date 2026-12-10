@@ -142,6 +142,7 @@ async function boot(){
   initLibrarySearch();
   initLibraryDateControls();
   renderLibraryTab();
+  initLibraryHealth();
 }
 
 function buildLibraryLookups(){
@@ -3938,6 +3939,170 @@ function renderLibraryTab(){
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   LIBRARY_STATE._searchTyping = false;
+}
+
+// ============================================================
+// LIBRARY CHECK -- the status button in the page's top-right corner
+// ============================================================
+// Compares your scrobbles with library_data.json and checks the library file
+// itself. The result shows as a button: red with a count when something needs
+// attention, quiet when everything matches. Clicking it opens a popup listing
+// what to fix; scrobbles that have no library match are clickable and open the
+// Library tab on that artist/album/track.
+
+const HEALTH_PREVIEW = 8;        // items shown per section before "Show N more"
+let LIBRARY_HEALTH_ACTIONS = []; // click handlers for the popup's rows, by index
+
+// Returns null when there is no library, else
+// {total, sections:[{group, id, title, hint, items:[{text, sub, detail, go}]}], scrobbles, counts}
+function computeLibraryHealth(){
+  if(!hasLibraryData() || !LIBRARY || !Array.isArray(LIBRARY.artists)) return null;
+  const plays = n => `${fmtNum(n)} play${n === 1 ? '' : 's'}`;
+  const byPlays = (a, b) => b.plays - a.plays || String(a.text).localeCompare(String(b.text));
+  const push = (map, key, entry) => { (map[key] = map[key] || []).push(entry); };
+  const dupes = map => Object.values(map).filter(v => v.length > 1);
+
+  // ---- scrobbles that match nothing in the library
+  const unmatched = { artists: {}, tracks: {}, albums: {} };
+  const note = (bucket, key, info) => {
+    const e = bucket[key] || (bucket[key] = Object.assign({ plays: 0 }, info));
+    e.plays++;
+  };
+  ENRICHED.forEach(r=>{
+    // An artist the library doesn't know covers all of their tracks and albums too.
+    if(!findAlias(ARTIST_ALIASES, null, normArtist, r.artist)){
+      note(unmatched.artists, r.ca, { artist: r.ca });
+      return;
+    }
+    if(!findAlias(TRACK_META, r.na, normTrack, r.track)){
+      note(unmatched.tracks, trackKey(r.ca, r.track), { artist: r.ca, track: r.track, album: r.album });
+    }
+    if(r.album && !findAlias(ALBUM_ALIASES, r.na, normAlbum, r.album) && !ALBUM_BY_TITLE[normAlbum(r.album)]){
+      note(unmatched.albums, albumKey(r), { artist: r.ca, album: r.album, key: albumKey(r) });
+    }
+  });
+  const artistItems = Object.values(unmatched.artists).map(e => ({ plays: e.plays, text: e.artist, detail: plays(e.plays),
+    go: () => goToLibrary('artist', { artist: e.artist }) })).sort(byPlays);
+  const trackItems = Object.values(unmatched.tracks).map(e => ({ plays: e.plays, text: `${e.artist} – ${e.track}`,
+    sub: e.album ? `on ${e.album}` : '', detail: plays(e.plays),
+    go: () => goToLibrary('track', { artist: e.artist, track: e.track }) })).sort(byPlays);
+  const albumItems = Object.values(unmatched.albums).map(e => ({ plays: e.plays, text: `${e.artist} – ${e.album}`, detail: plays(e.plays),
+    go: () => goToLibrary('album', { artist: e.artist, album: e.album, key: e.key }) })).sort(byPlays);
+
+  // ---- problems inside library_data.json itself
+  const artistOwners = {};
+  const noYear = [], noLength = [], noCountry = [], dupAlbums = [], dupTracks = [];
+  let albumCount = 0, trackCount = 0;
+  LIBRARY.artists.forEach(a=>{
+    new Set(aliasForms(a.artist, a.aliases).map(normArtist).filter(Boolean)).forEach(k => push(artistOwners, k, a.artist));
+    if(!a.artistCountry) noCountry.push({ text: a.artist });
+    const albumOwners = {}, trackOwners = {};
+    (a.albums || []).forEach(al=>{
+      albumCount++;
+      new Set(aliasForms(al.album, al.aliases).map(normAlbum).filter(Boolean)).forEach(k => push(albumOwners, k, al.album));
+      if(!Number(al.year)) noYear.push({ text: `${a.artist} – ${al.album}` });
+      (al.tracks || []).forEach(t=>{
+        trackCount++;
+        new Set(aliasForms(t.title, t.aliases).map(normTrack).filter(Boolean)).forEach(k => push(trackOwners, k, { title: t.title, album: al.album }));
+        if(!parseLength(t.length)) noLength.push({ text: `${a.artist} – ${t.title}`, sub: `on ${al.album}`, detail: t.length ? `"${t.length}"` : 'missing' });
+      });
+    });
+    dupes(albumOwners).forEach(v => dupAlbums.push({ text: `${a.artist} – ${v.join(' / ')}` }));
+    dupes(trackOwners).forEach(v => dupTracks.push({ text: `${a.artist} – ${v.map(x => x.title).join(' / ')}`,
+      sub: 'on ' + Array.from(new Set(v.map(x => x.album))).join(' and ') }));
+  });
+  const dupArtists = dupes(artistOwners).map(v => ({ text: v.join(' / ') }));
+
+  const sections = [];
+  const add = (group, id, title, hint, items) => { if(items.length) sections.push({ group, id, title, hint, items }); };
+  add('scrobbles', 'artists', 'Artists', 'Not in library_data.json. Add them, or add this spelling as an alias of an artist you already have.', artistItems);
+  add('scrobbles', 'tracks', 'Tracks', 'The artist is in the library but this track isn\'t. Add it to its album, or add the spelling as an alias of the matching track.', trackItems);
+  add('scrobbles', 'albums', 'Albums', 'The artist is in the library but this album isn\'t. Add it, or add the spelling as an alias of the matching album.', albumItems);
+  add('file', 'dupArtists', 'Artists listed twice', 'The same name (or an alias) is used by more than one entry, so only one of them is used.', dupArtists);
+  add('file', 'dupAlbums', 'Albums listed twice', 'The same title (or an alias) appears more than once for an artist, so only one entry is used.', dupAlbums);
+  add('file', 'dupTracks', 'Tracks listed twice', 'The same title (or an alias) appears more than once for an artist, so only one entry is used.', dupTracks);
+  add('file', 'noYear', 'Albums with no release year', 'Release years feed the decade chart and the fingerprint.', noYear);
+  add('file', 'noLength', 'Tracks with no valid length', 'Lengths feed listening time. Use m:ss, for example "3:45".', noLength);
+  add('file', 'noCountry', 'Artists with no country', 'Countries feed the artist map and Canadian content.', noCountry);
+  return {
+    total: sections.reduce((n, s) => n + s.items.length, 0), sections, scrobbles: ENRICHED.length,
+    counts: { artists: LIBRARY.artists.length, albums: albumCount, tracks: trackCount }
+  };
+}
+
+const HEALTH_GROUP_TITLES = { scrobbles: 'Scrobbles not matched in your library', file: 'Problems in library_data.json' };
+
+function libraryHealthPanelHtml(h){
+  LIBRARY_HEALTH_ACTIONS = [];
+  const head = '<div class="health-head"><b>Library check</b></div>';
+  if(!h.total){
+    return head + `<p class="health-ok">Everything matches. ${fmtNum(h.scrobbles)} scrobbles checked against ${fmtNum(h.counts.tracks)} tracks, ${fmtNum(h.counts.albums)} albums and ${fmtNum(h.counts.artists)} artists in library_data.json.</p>`;
+  }
+  let html = head + `<p class="health-sum">${fmtNum(h.total)} thing${h.total === 1 ? '' : 's'} to look at.</p>`;
+  let lastGroup = null;
+  h.sections.forEach(s=>{
+    if(s.group !== lastGroup){ html += `<div class="health-group">${HEALTH_GROUP_TITLES[s.group]}</div>`; lastGroup = s.group; }
+    const rows = s.items.map((it, i)=>{
+      const inner = `<span class="hi-main">${esc(it.text)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span>` + (it.detail ? `<span class="hi-detail">${esc(it.detail)}</span>` : '');
+      const extra = i >= HEALTH_PREVIEW ? ' health-extra' : '';
+      if(it.go){
+        LIBRARY_HEALTH_ACTIONS.push(it.go);
+        return `<li class="${extra.trim()}"><button type="button" class="health-item" data-health-go="${LIBRARY_HEALTH_ACTIONS.length - 1}" title="Open in Library">${inner}</button></li>`;
+      }
+      return `<li class="${extra.trim()}"><div class="health-item">${inner}</div></li>`;
+    }).join('');
+    const hidden = s.items.length - HEALTH_PREVIEW;
+    html += `<section class="health-sec" data-health-sec="${s.id}"><h4>${esc(s.title)} <span class="health-count">${fmtNum(s.items.length)}</span></h4>` +
+      `<p class="health-hint">${esc(s.hint)}</p><ul>${rows}</ul>` +
+      (hidden > 0 ? `<button type="button" class="health-more" data-health-more="${hidden}">Show ${fmtNum(hidden)} more</button>` : '') + '</section>';
+  });
+  return html;
+}
+
+function setLibraryHealthOpen(open){
+  setVisible('libraryHealthPanel', open);
+  document.getElementById('libraryHealthBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+// Computes the check, sets the button's state, and wires up opening/closing.
+function initLibraryHealth(){
+  const root = document.getElementById('libraryHealth');
+  if(!root) return;
+  const h = computeLibraryHealth();
+  setVisible(root, !!h);
+  if(!h) return;
+
+  const btn = document.getElementById('libraryHealthBtn');
+  const badge = document.getElementById('libraryHealthBadge');
+  const panel = document.getElementById('libraryHealthPanel');
+  root.classList.toggle('has-issues', h.total > 0);
+  setVisible(badge, h.total > 0, 'block');
+  badge.textContent = !h.total ? '' : (h.total > 99 ? '99+' : String(h.total));
+  const label = h.total ? `Library check: ${h.total} thing${h.total === 1 ? '' : 's'} to look at` : 'Library check: everything matches';
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+  document.getElementById('libraryHealthScroll').innerHTML = libraryHealthPanelHtml(h);
+
+  btn.addEventListener('click', ()=> setLibraryHealthOpen(panel.style.display === 'none'));
+  // Click anywhere else, or press Escape, to close.
+  document.addEventListener('click', e=>{ if(!root.contains(e.target)) setLibraryHealthOpen(false); });
+  document.addEventListener('keydown', e=>{
+    if(e.key === 'Escape' && panel.style.display !== 'none'){ setLibraryHealthOpen(false); btn.focus(); }
+  });
+  panel.addEventListener('click', e=>{
+    const go = e.target.closest('[data-health-go]');
+    if(go){
+      setLibraryHealthOpen(false);
+      LIBRARY_HEALTH_ACTIONS[Number(go.dataset.healthGo)]();
+      return;
+    }
+    const more = e.target.closest('[data-health-more]');
+    if(more){
+      const sec = more.closest('.health-sec');
+      const open = sec.classList.toggle('expanded');
+      more.textContent = open ? 'Show fewer' : `Show ${fmtNum(Number(more.dataset.healthMore))} more`;
+    }
+  });
 }
 
 boot();

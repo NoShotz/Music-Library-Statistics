@@ -25,6 +25,17 @@
 
   <div class="hero">
     <div class="vinyl"></div>
+    <!-- Library check: status button (top right) + popup. Filled in by initLibraryHealth(). -->
+    <div class="health" id="libraryHealth" style="display:none;">
+      <button type="button" class="health-btn" id="libraryHealthBtn" aria-haspopup="dialog" aria-expanded="false" aria-controls="libraryHealthPanel" aria-label="Library check">
+        <svg class="hi-ok" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.2 7.7 8 9 4.8-1.3 8-4.5 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/></svg>
+        <svg class="hi-alert" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.2 7.7 8 9 4.8-1.3 8-4.5 8-9V6l-8-3z"/><path d="M12 8v4"/><path d="M12 15.5v.5"/></svg>
+        <span class="health-badge" id="libraryHealthBadge" style="display:none;"></span>
+      </button>
+      <div class="health-panel" id="libraryHealthPanel" role="dialog" aria-label="Library check" style="display:none;">
+        <div class="health-scroll" id="libraryHealthScroll"></div>
+      </div>
+    </div>
     <div class="hero-text">
       <p class="eyebrow">Listening Report · <span id="heroUser"></span></p>
       <p class="hero-num" id="heroHours">—</p>

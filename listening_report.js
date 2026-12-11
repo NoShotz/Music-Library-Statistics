@@ -5,13 +5,51 @@ const _tzParts = new Intl.DateTimeFormat('en-US', {
   timeZone: REPORT_TIMEZONE, hourCycle: 'h23',
   year:'numeric', month:'numeric', day:'numeric', hour:'numeric', minute:'numeric', second:'numeric'
 });
+// Intl formatters are slow to construct, so each distinct date format is built
+// once here rather than on every call (a heatmap formats a label per day).
+// All three are for calendar dates held as UTC midnights, hence timeZone:'UTC'.
+const DATE_FORMATTERS = {
+  nice:       new Intl.DateTimeFormat('en-US', { month:'short', day:'numeric', year:'numeric', timeZone:'UTC' }),   // Mar 7, 2026
+  monthYear:  new Intl.DateTimeFormat('en-US', { month:'long', year:'numeric', timeZone:'UTC' }),                   // March 2026
+  monthShort: new Intl.DateTimeFormat('en-US', { month:'short', timeZone:'UTC' }),                                  // Mar
+  dayMonth:   new Intl.DateTimeFormat('en-US', { month:'short', day:'numeric', timeZone:'UTC' })                    // Mar 7
+};
+function formatUtcDate(kind, d){
+  return isNaN(d) ? 'Invalid Date' : DATE_FORMATTERS[kind].format(d);
+}
+
 // UTC offset (in hours, e.g. -4 in summer / -5 in winter for Toronto) that
 // REPORT_TIMEZONE has at the instant `ms`. DST-aware per timestamp.
-function utcOffsetHoursAt(ms){
+function tzOffsetExact(ms){
   const p = {};
   for(const {type, value} of _tzParts.formatToParts(new Date(ms))) p[type] = value;
   const wallAsUtc = Date.UTC(+p.year, +p.month-1, +p.day, +p.hour, +p.minute, +p.second);
   return (wallAsUtc - Math.floor(ms/1000)*1000) / 3600000;
+}
+// Asking the formatter for every one of ~15k scrobbles is slow, but the offset
+// only changes at a DST transition, and a zone has at most one in any given
+// week. So per UTC week: read the offset at both ends; if they match it holds
+// all week, and if they differ, find the exact second of the change once
+// (binary search) and use it to answer any timestamp in that week.
+const TZ_WEEK_MS = 7 * 86400000;
+const _tzWeeks = new Map();
+function utcOffsetHoursAt(ms){
+  const sec = Math.floor(ms / 1000) * 1000;   // the offset is a function of the whole second
+  const week = Math.floor(ms / TZ_WEEK_MS);
+  let w = _tzWeeks.get(week);
+  if(!w){
+    const lo = week * TZ_WEEK_MS, hi = lo + TZ_WEEK_MS - 1000;
+    const before = tzOffsetExact(lo), after = tzOffsetExact(hi);
+    let changeAt = null;
+    if(before !== after){
+      let a = lo / 1000, b = hi / 1000;                 // offset is `before` at a, `after` at b
+      while(b - a > 1){ const m = Math.floor((a + b) / 2); if(tzOffsetExact(m * 1000) === before) a = m; else b = m; }
+      changeAt = b * 1000;                               // first whole second with the new offset
+    }
+    w = { before, after, changeAt };
+    _tzWeeks.set(week, w);
+  }
+  return w.changeAt === null || sec < w.changeAt ? w.before : w.after;
 }
 
 // ---------- theme colors from CSS custom properties ----------
@@ -26,28 +64,40 @@ function cssVar(name){
   }
   return v;
 }
+// The theme colors never change while the page is open, so each one is
+// resolved once and remembered (a heatmap asks for the same two colors for every
+// cell). If a runtime theme switch is ever added, these two caches need clearing.
+let _colorCtx = null;
+const _cssColorCache = new Map();
+const _cssColorRgbCache = new Map();
 function cssColor(name){
-  const raw = cssVar(name);
-  if(!raw) return '';
-  try {
-    const ctx = document.createElement('canvas').getContext('2d');
-    ctx.fillStyle = '#000';
-    ctx.fillStyle = raw;
-    const resolved = String(ctx.fillStyle);
-    if(resolved && resolved !== '#000000') return resolved;
-  } catch(e){}
-  return raw;
+  if(_cssColorCache.has(name)) return _cssColorCache.get(name);
+  let out = cssVar(name);
+  if(out){
+    try {
+      // The canvas turns any CSS color syntax into a normalized color string.
+      const ctx = _colorCtx || (_colorCtx = document.createElement('canvas').getContext('2d'));
+      ctx.fillStyle = '#000';
+      ctx.fillStyle = out;
+      const resolved = String(ctx.fillStyle);
+      if(resolved && resolved !== '#000000') out = resolved;
+    } catch(e){}
+  }
+  _cssColorCache.set(name, out);
+  return out;
 }
 function cssColorRgb(name){
-  const raw = cssColor(name);
-  const hex = String(raw).match(/^#([0-9a-fA-F]{6})$/);
-  if(hex){
-    const n = parseInt(hex[1], 16);
-    return [(n>>16)&255, (n>>8)&255, n&255];
+  let rgb = _cssColorRgbCache.get(name);
+  if(!rgb){
+    const raw = String(cssColor(name));
+    const hex = raw.match(/^#([0-9a-fA-F]{6})$/);
+    const parts = raw.match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    if(hex){ const n = parseInt(hex[1], 16); rgb = [(n>>16)&255, (n>>8)&255, n&255]; }
+    else if(parts) rgb = [+parts[1], +parts[2], +parts[3]];
+    else rgb = [0,0,0];
+    _cssColorRgbCache.set(name, rgb);
   }
-  const rgb = String(raw).match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
-  if(rgb) return [+rgb[1], +rgb[2], +rgb[3]];
-  return [0,0,0];
+  return rgb;
 }
 
 
@@ -583,8 +633,7 @@ function bindArtThumbs(container){
 }
 function fmtDateNice(dateStr){
   if(!dateStr) return '—';
-  const d = new Date(dateStr+'T00:00:00Z');
-  return d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric', timeZone:'UTC'});
+  return formatUtcDate('nice', new Date(dateStr+'T00:00:00Z'));
 }
 // Last calendar day of a month (month is 1–12). Leap-year aware.
 //
@@ -610,8 +659,7 @@ function fmtLibraryDateRangePhrase(from, to){
       return `in <b>${fy}</b>`;
     }
     if(fy === ty && fm === tm && fd === 1 && td === daysInMonth(fy, fm)){
-      const label = new Date(Date.UTC(fy, fm-1, 1))
-        .toLocaleDateString('en-US',{month:'long', year:'numeric', timeZone:'UTC'});
+      const label = formatUtcDate('monthYear', new Date(Date.UTC(fy, fm-1, 1)));
       return `in <b>${label}</b>`;
     }
   }
@@ -625,7 +673,7 @@ function fmtLibraryDateRangePhrase(from, to){
 // getters read it back out as wall-clock values (independent of the system timezone).
 function fmtDateTime(ms){
   const ld = localDate(ms);
-  const dateStr = ld.toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric', timeZone:'UTC'});
+  const dateStr = formatUtcDate('nice', ld);
   const hh = ld.getUTCHours();
   const mm = pad2(ld.getUTCMinutes());
   const hh12 = (hh%12===0?12:hh%12);
@@ -668,7 +716,7 @@ function fmtDurationWords(totalSeconds){
 function fmtDayMonth(dateStr){
   if(!dateStr) return '';
   const d = new Date(dateStr+'T00:00:00Z');
-  return d.getUTCDate() + ' ' + d.toLocaleDateString('en-US',{month:'short', timeZone:'UTC'});
+  return d.getUTCDate() + ' ' + formatUtcDate('monthShort', d);
 }
 function isLeapYear(y){ return (y%4===0 && y%100!==0) || y%400===0; }
 function mondayOf(dateStr){
@@ -775,11 +823,7 @@ function periodLabel(type, key){
   if(type==='week'){
     const start = new Date(key+'T00:00:00Z');
     const end = new Date(start.getTime()+6*MS_PER_DAY);
-    const fmt = d => d.toLocaleDateString('en-US',{
-      month:'short',
-      day:'numeric',
-      timeZone:'UTC'
-    });
+    const fmt = d => formatUtcDate('dayMonth', d);
     return fmt(start)+' – '+fmt(end)+', '+end.getUTCFullYear();
   }
 }
@@ -2330,7 +2374,7 @@ function periodLabelShort(type, key){
   }
   if(type==='week'){
     const start = new Date(key+'T00:00:00Z');
-    return start.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
+    return formatUtcDate('nice', start);
   }
   return String(key);
 }

@@ -137,12 +137,18 @@ async function boot(){
   renderOverviewContent(computeOverviewData());
   initTabs();
   initReportControls();
-  renderReport();
   initLibrarySubTabs();
   initLibrarySearch();
   initLibraryDateControls();
-  renderLibraryTab();
-  initLibraryHealth();
+  // The Reports and Library tabs are drawn when they're opened (the tab buttons
+  // and goToLibrary() always render them), not here while they're hidden.
+  // The library check isn't needed for the first paint either.
+  afterFirstPaint(initLibraryHealth);
+}
+
+// Runs `fn` just after the browser has painted the page.
+function afterFirstPaint(fn){
+  requestAnimationFrame(()=> setTimeout(fn, 0));
 }
 
 function buildLibraryLookups(){
@@ -676,27 +682,47 @@ function mondayIndex(dowSun0){ return (dowSun0+6)%7; } // Sun=0..Sat=6 -> Mon=0.
 
 // ---------- enrichment ----------
 function enrich(scrobbles){
+  // How a scrobble's names resolve against the library depends only on its
+  // artist, album and track text, and ~15k plays are only a few hundred
+  // distinct spellings -- so each spelling is resolved once and reused. The
+  // cache key is the scrobbled text itself (not a normalized form), so an alias
+  // spelling and its primary spelling are separate entries that both resolve to
+  // the same library entry, and the same album under two different artists
+  // (a soundtrack's otherArtists) resolves per artist.
+  const identities = new Map();
+  const identityOf = r => {
+    const key = [r.artist, r.album, r.track].map(v => typeof v + ':' + v).join('\u0001');
+    let id = identities.get(key);
+    if(!id){
+      // `ca`/`ct`/`cal` are the artist, track and album under the library's
+      // primary names, so a scrobble spelled with an alias (Глюкоза,
+      // "Free Bird") counts as the same artist/track/album everywhere things are
+      // grouped, counted or looked up. artistMatchKey collapses aliases so
+      // albumKey, country and library filters agree with library_data.json.
+      const ct = canonicalTrackName(r.artist, r.track);
+      const cal = canonicalAlbumName(r.artist, r.album);
+      id = { ca: canonicalArtistName(r.artist), ct, cal, na: artistMatchKey(r.artist), nt: normTrack(ct), nal: normAlbum(cal) };
+      identities.set(key, id);
+    }
+    return id;
+  };
+  const weekStarts = new Map();
   return scrobbles.map(r=>{
     const ld = localDate(r.date);
     const dateStr = ymd(ld);
     const year = ld.getUTCFullYear();
     const month = ld.getUTCMonth()+1;
     const monthKey = monthKeyFor(year, month);
-    // `artist`/`track` stay exactly as scrobbled (search matches on them). `ca`/`ct`
-    // are the same artist and track under the library's primary names, so a
-    // scrobble spelled with an alias (Глюкоза, "Free Bird") counts as the same
-    // artist/track everywhere things are grouped, counted or looked up.
-    const ca = canonicalArtistName(r.artist);
-    const ct = canonicalTrackName(r.artist, r.track);
-    const cal = canonicalAlbumName(r.artist, r.album);
+    let weekStart = weekStarts.get(dateStr);
+    if(weekStart === undefined){ weekStart = mondayOf(dateStr); weekStarts.set(dateStr, weekStart); }
+    const id = identityOf(r);
+    // `artist`/`track`/`album` stay exactly as scrobbled (search matches on them).
     return {
       artist: r.artist, track: r.track, album: r.album, date: r.date,
-      ca, ct, cal,
-      dateStr, year, monthKey, weekStart: mondayOf(dateStr),
+      ca: id.ca, ct: id.ct, cal: id.cal,
+      dateStr, year, monthKey, weekStart,
       hour: ld.getUTCHours(), dowSun0: ld.getUTCDay(),
-      // artistMatchKey collapses aliases (Глюкоза → Glukoza) so albumKey,
-      // country, and library filters agree with library_data.json.
-      na: artistMatchKey(r.artist), nt: normTrack(ct), nal: normAlbum(cal)
+      na: id.na, nt: id.nt, nal: id.nal
     };
   }).sort((a,b)=>a.date-b.date);
 }
@@ -2825,13 +2851,11 @@ function renderCountryMap(containerId, refKey, countryRows, totalScrobbles){
   el.innerHTML = '';
 
   // jsvectormap computes its pan/zoom transform from the container's
-  // rendered size. At boot, renderReport() builds reportCountryMap once
-  // before the user has ever opened the Report tab, while its wrapper is
-  // still display:none -- a 0x0 container, which makes jsvectormap compute
-  // "scale(NaN) translate(NaN, NaN)" and log a console warning. Skip
-  // building the map while hidden; renderReport() runs again (and rebuilds
-  // this) every time the Report tab is opened, by which point the container
-  // has a real size.
+  // rendered size. A map built while its wrapper is display:none has a 0x0
+  // container, which makes jsvectormap compute "scale(NaN) translate(NaN, NaN)"
+  // and log a console warning, so skip building it while hidden.
+  // renderReport() runs (and builds this) every time the Report tab is
+  // opened, by which point the container has a real size.
   if(el.offsetWidth===0 && el.offsetHeight===0) return;
 
   const withIso = (countryRows||[]).filter(c=>c.iso);
@@ -3972,17 +3996,23 @@ function computeLibraryHealth(){
     const e = bucket[key] || (bucket[key] = Object.assign({ plays: 0 }, info));
     e.plays++;
   };
+  // Each scrobble already carries its normalized keys, resolved through the alias
+  // registries when it was enriched (r.na for the artist, r.nt for the track,
+  // r.nal for the album), so a match is a direct lookup.
   ENRICHED.forEach(r=>{
     // An artist the library doesn't know covers all of their tracks and albums too.
-    if(!findAlias(ARTIST_ALIASES, null, normArtist, r.artist)){
+    if(!ARTIST_ALIASES[r.na]){
       note(unmatched.artists, r.ca, { artist: r.ca });
       return;
     }
-    if(!findAlias(TRACK_META, r.na, normTrack, r.track)){
+    if(!TRACK_META[joinKey(r.na, r.nt)]){
       note(unmatched.tracks, trackKey(r.ca, r.track), { artist: r.ca, track: r.track, album: r.album });
     }
-    if(r.album && !findAlias(ALBUM_ALIASES, r.na, normAlbum, r.album) && !ALBUM_BY_TITLE[normAlbum(r.album)]){
-      note(unmatched.albums, albumKey(r), { artist: r.ca, album: r.album, key: albumKey(r) });
+    // An album is known if this artist (or a co-credited one) lists it, or any
+    // artist lists one with the same title.
+    if(r.album && !ALBUM_ALIASES[joinKey(r.na, r.nal)] && !ALBUM_BY_TITLE[r.nal]){
+      const key = albumKeyFor(r.na, r.nal);
+      note(unmatched.albums, key, { artist: r.ca, album: r.album, key });
     }
   });
   const artistItems = Object.values(unmatched.artists).map(e => ({ plays: e.plays, text: e.artist, detail: plays(e.plays),

@@ -2510,6 +2510,22 @@
       ]
     },
     {
+      "artist": "Headpins",
+      "artistCountry": "Canada",
+      "albums": [
+        {
+          "album": "Turn It Loud",
+          "year": 1982,
+          "tracks": [
+            {
+              "title": "Don't It Make Ya Feel",
+              "length": "4:07"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "artist": "Headstones",
       "artistCountry": "Canada",
       "albums": [

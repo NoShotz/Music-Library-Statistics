@@ -3369,6 +3369,11 @@ function initLibrarySubTabs(){
   });
 }
 
+// Waiting this long after the last keystroke before redrawing means typing
+// "queen" redraws once instead of five times.
+const LIBRARY_SEARCH_DEBOUNCE_MS = 150;
+let librarySearchTimer = null;
+
 function initLibrarySearch(){
   const searchEl = document.getElementById('librarySearch');
   if(searchEl){
@@ -3379,7 +3384,8 @@ function initLibrarySearch(){
       if(LIBRARY_STATE.subTab === 'scrobbles') clearLibraryTrackFilter();
       LIBRARY_STATE.page = 0;
       LIBRARY_STATE._searchTyping = true;
-      renderLibraryTab();
+      clearTimeout(librarySearchTimer);
+      librarySearchTimer = setTimeout(renderLibraryTab, LIBRARY_SEARCH_DEBOUNCE_MS);
     });
   }
 }
@@ -3624,11 +3630,10 @@ function albumRowSearchNames(it){
   return searchNamesFor(findAlias(ALBUM_ALIASES, firstNa, normAlbum, it.album), it.album);
 }
 
-function libraryMatchesSearch(q, ...haystacks){
-  if(!q) return true;
-  const nq = q.toLowerCase().trim();
-  if(!nq) return true;
-  return haystacks.some(h => h && String(h).toLowerCase().includes(nq));
+// The search box text as it is matched: lowercase, trimmed, and without the
+// separator character that joins a row's searchable fields (see libraryViewTexts).
+function normalizeSearchQuery(q){
+  return (q || '').toLowerCase().trim().replace(/\u0001/g, '');
 }
 
 // Per-sub-tab config for the library list: how to build its rows, which
@@ -3645,6 +3650,9 @@ function libraryMatchesSearch(q, ...haystacks){
 //   matchFields(it)               -> fields a text search should match against
 //   searchExtras(scope) -> it=>[] optional: extra (unshown) fields to search, e.g.
 //                                  an artist row also matching its album/track names
+//   searchKey(it)                 optional: rows that return the same key have the
+//                                  same searchable fields, so the text is built once
+//                                  for all of them (15k scrobbles, ~600 spellings)
 //   scrobbleTotal(scope, filtered) -> value for the trailing "scrobbles" stat
 //                                     card, or null to omit it
 //   extraStats(scope, filtered)  -> [[value, label], ...] additional stat cards
@@ -3753,6 +3761,8 @@ const LIBRARY_SUBTAB_CONFIG = {
       return scope.slice().sort((a,b)=>b.date-a.date);
     },
     matchFields: it => [...scrobbleTrackNames(it), ...artistSearchNames(it.artist), ...scrobbleAlbumNames(it)],
+    // everything matchFields reads is determined by the scrobbled spelling
+    searchKey: it => it.artist + '\u0001' + it.album + '\u0001' + it.track,
     scrobbleTotal: () => null,
     title: it => canonicalTrackName(it.artist, it.track),
     sub: it => canonicalArtistName(it.artist),
@@ -3761,25 +3771,77 @@ const LIBRARY_SUBTAB_CONFIG = {
   }
 };
 
-// Renders the current sub-tab's row list: applies the search filter, updates
-// the stat grid, paginates, builds each <li> from the sub-tab's config, and
-// (for drill-down sub-tabs) wires up row clicks. `filtered` reflects whether
-// a date range or drill-down filter narrowed `scope` (used for the optional
-// "N scrobbles behind this" stat card).
-function renderLibraryRows(scope, q, filtered){
-  const cfg = LIBRARY_SUBTAB_CONFIG[LIBRARY_STATE.subTab];
+// ---------- the Library list's view ----------
+// Typing in the search box changes only the search text, so everything else
+// about the list -- the filtered scrobbles, the rows built from them, and the
+// text each row is searched against -- is built once per combination of
+// sub-tab, date range and filters and reused across keystrokes. The cache key is
+// every LIBRARY_STATE field except the few that don't change what the list
+// contains, so a filter added to LIBRARY_STATE later invalidates it by itself.
+const LIBRARY_VIEW_IGNORED = new Set(['searchQuery', 'page', '_searchTyping']);
+const LIBRARY_VIEW_CACHE_SIZE = 6;   // a few sub-tabs' worth, so flipping between them is instant
+const LIBRARY_VIEWS = new Map();
+
+function libraryView(){
+  const key = JSON.stringify([libraryDateBounds()].concat(
+    Object.keys(LIBRARY_STATE).filter(k => !LIBRARY_VIEW_IGNORED.has(k)).sort().map(k => [k, LIBRARY_STATE[k]])));
+  let view = LIBRARY_VIEWS.get(key);
+  if(view){ LIBRARY_VIEWS.delete(key); }       // re-inserted below so the most recently used is last
+  else {
+    const cfg = LIBRARY_SUBTAB_CONFIG[LIBRARY_STATE.subTab];
+    // Date range first, then the drill-down filters on top of it.
+    const dated = applyLibraryDateFilter(ENRICHED);
+    const drilled = applyLibraryDrillFilters(dated.scope, dated.bounds);
+    const filtered = !!dated.bounds || drilled.filtered;
+    view = {
+      cfg, filtered, scope: drilled.scope,
+      kind: libraryKindLabel(), datePhrase: dated.phrase, filterPhrase: drilled.phrase,
+      rows: cfg.buildRows(drilled.scope),
+      extraStats: cfg.extraStats ? cfg.extraStats(drilled.scope, filtered) : null,
+      scrobbleTotal: cfg.scrobbleTotal(drilled.scope, filtered),
+      texts: null                              // built the first time something is searched
+    };
+    if(LIBRARY_VIEWS.size >= LIBRARY_VIEW_CACHE_SIZE) LIBRARY_VIEWS.delete(LIBRARY_VIEWS.keys().next().value);
+  }
+  LIBRARY_VIEWS.set(key, view);
+  return view;
+}
+
+// One lowercase string per row holding everything a search can match: the fields
+// the row shows or is known by (aliases included) plus the sub-tab's extras.
+// Fields are joined with \u0001, which a typed query can't contain, so a
+// query can never match across two fields.
+function libraryViewTexts(view){
+  const cfg = view.cfg;
+  const extrasFor = cfg.searchExtras ? cfg.searchExtras(view.scope) : null;
+  const shared = new Map();
+  return view.rows.map(it=>{
+    const key = cfg.searchKey ? cfg.searchKey(it) : null;
+    if(key !== null && shared.has(key)) return shared.get(key);
+    const fields = cfg.matchFields(it).concat(extrasFor ? extrasFor(it) : []);
+    const text = fields.filter(Boolean).map(String).join('\u0001').toLowerCase();
+    if(key !== null) shared.set(key, text);
+    return text;
+  });
+}
+
+function libraryRowsMatching(view, q){
+  const nq = normalizeSearchQuery(q);
+  if(!nq) return view.rows;
+  if(!view.texts) view.texts = libraryViewTexts(view);
+  return view.rows.filter((it, i) => view.texts[i].includes(nq));
+}
+
+// Renders the current sub-tab's row list from its (cached) view: applies the
+// search filter, updates the stat grid, paginates, builds each <li> from the
+// sub-tab's config, and (for drill-down sub-tabs) wires up row clicks.
+function renderLibraryRows(view, q){
+  const cfg = view.cfg;
   const clickable = cfg.clickable !== false;
 
-  let rows = cfg.buildRows(scope);
-  if(q){
-    const extrasFor = cfg.searchExtras ? cfg.searchExtras(scope) : null;
-    rows = rows.filter(it=>{
-      const extras = extrasFor ? extrasFor(it) : [];
-      return libraryMatchesSearch(q, ...cfg.matchFields(it), ...extras);
-    });
-  }
+  const rows = libraryRowsMatching(view, q);
 
-  renderLibraryStatGrid(cfg.label, rows.length, cfg.extraStats ? cfg.extraStats(scope, filtered) : null, cfg.scrobbleTotal(scope, filtered));
+  renderLibraryStatGrid(cfg.label, rows.length, view.extraStats, view.scrobbleTotal);
   const {pageRows, start} = paginateLibraryRows(rows);
   const listEl = document.getElementById('libraryList');
   listEl.innerHTML = pageRows.map((it,i)=>{
@@ -3993,19 +4055,15 @@ function renderLibraryFilterArt(){
 }
 
 function renderLibraryTab(){
+  clearTimeout(librarySearchTimer);   // a redraw is happening now, so a pending search redraw is redundant
   syncLibraryControls();
 
   const q = (LIBRARY_STATE.searchQuery || '').trim();
-  const kind = libraryKindLabel();
+  const view = libraryView();
 
-  // Date range first, then the drill-down filters on top of it.
-  const dated = applyLibraryDateFilter(ENRICHED);
-  const drilled = applyLibraryDrillFilters(dated.scope, dated.bounds);
-  const filtered = !!dated.bounds || drilled.filtered;
-
-  renderLibraryFilterNotice(kind, dated.phrase, drilled.phrase, q);
+  renderLibraryFilterNotice(view.kind, view.datePhrase, view.filterPhrase, q);
   renderLibraryFilterArt();
-  renderLibraryRows(drilled.scope, q, filtered);
+  renderLibraryRows(view, q);
 
   if(!LIBRARY_STATE._searchTyping){
     window.scrollTo({ top: 0, behavior: 'smooth' });

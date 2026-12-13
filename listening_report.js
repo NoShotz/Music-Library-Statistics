@@ -3864,7 +3864,8 @@ function renderLibraryRows(view, q){
     listEl.querySelectorAll('.lib-row').forEach(row=>{
       row.addEventListener('click', ()=>{
         const it = rows[Number(row.dataset.idx)];
-        clearLibrarySearch();
+        // Drilling down narrows the list further; the search text stays, so the
+        // next list is still filtered by it (and clearing it is one click away).
         cfg.onClick(it);
         LIBRARY_STATE.page = 0;
         renderLibraryTab();
